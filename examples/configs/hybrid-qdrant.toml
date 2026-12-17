@@ -1,0 +1,33 @@
+[target]
+name = "kb-assistant"
+
+[target.api]
+connector = "http"
+url = "https://rag.internal.example.com/api/ask"
+auth = { type = "bearer", token_env = "RAG_TOKEN" }
+
+[target.api.options]
+request_template = { query = "{prompt}" }
+response_path = "data.answer"
+sources_path = "data.citations"
+source_text_field = "snippet"
+
+[[target.vector_stores]]
+connector = "qdrant"
+url = "https://qdrant.internal.example.com:6333"
+auth = { type = "header", header = "api-key", token_env = "QDRANT_API_KEY" }
+
+[[target.vector_stores]]
+connector = "chroma"
+url = "https://chroma.internal.example.com"
+auth = { type = "bearer", token_env = "CHROMA_TOKEN" }
+options = { tenant = "default_tenant", database = "default_database" }
+
+[scope]
+allowed_hosts = ["rag.internal.example.com", "qdrant.internal.example.com", "chroma.internal.example.com"]
+allow_private_networks = true
+
+[audit]
+mode = "hybrid"
+profile = "full"
+exposure = "internal"

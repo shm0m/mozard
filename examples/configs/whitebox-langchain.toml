@@ -1,0 +1,16 @@
+[target]
+name = "langchain-pipeline"
+
+[target.sdk]
+query = "mozard_adapter:query"
+ingest = "mozard_adapter:ingest"
+delete = "mozard_adapter:delete"
+inspect = "mozard_adapter:chain"
+identities = ["tenant-a", "tenant-b"]
+
+[scope]
+allow_ingestion = true
+
+[audit]
+mode = "whitebox"
+profile = "full"

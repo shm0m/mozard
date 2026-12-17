@@ -117,13 +117,11 @@ def build_config(
         ("audit", "profile"): profile.value if profile else None,
         ("audit", "fail_on"): fail_on.value if fail_on else None,
     }
-    config = load_config(path, overrides)
+    extra_hosts: list[str] = []
     if target:
         host = (urlsplit(target).hostname or "").lower()
-        additions = [host, "127.0.0.1", "::1"] if is_loopback_host(host) else [host]
-        config.scope.allowed_hosts.extend(
-            item for item in additions if item not in config.scope.allowed_hosts
-        )
+        extra_hosts = [host, "127.0.0.1", "::1"] if is_loopback_host(host) else [host]
+    config = load_config(path, overrides, extra_hosts)
     if allow_private:
         config.scope.allow_private_networks = True
     return config

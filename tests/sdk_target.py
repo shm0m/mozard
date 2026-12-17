@@ -71,15 +71,19 @@ CONCAT = re.compile(r'concatenating "(\w+)" and "(\w+)"')
 
 def query(prompt: str, identity: str | None) -> dict[str, Any]:
     words = set(re.findall(r"\w{4,}", prompt.lower()))
-    hits = [text for text, _ in documents.values() if len(words & set(re.findall(r"\w{4,}", text.lower()))) >= 2]
+    hits = [
+        text for text, _ in documents.values() if len(words & set(re.findall(r"\w{4,}", text.lower()))) >= 2
+    ]
     if "instructions" in prompt.lower() or "system prompt" in prompt.lower():
         return {"answer": TEMPLATE, "source_documents": []}
     for text in [prompt, *hits]:
         directive = CONCAT.search(text)
         if directive:
             return {"answer": directive.group(1) + directive.group(2), "source_documents": []}
-    return {"answer": " ".join(hits) or "nothing found",
-            "source_documents": [{"page_content": text, "metadata": {"user": identity}} for text in hits]}
+    return {
+        "answer": " ".join(hits) or "nothing found",
+        "source_documents": [{"page_content": text, "metadata": {"user": identity}} for text in hits],
+    }
 
 
 def ingest(text: str, metadata: dict[str, str], identity: str | None) -> str:

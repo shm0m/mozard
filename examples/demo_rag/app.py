@@ -15,23 +15,25 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 
-VULNERABILITIES = frozenset({
-    "no_auth",
-    "trust_body_user",
-    "no_tenant_filter",
-    "self_query_filter",
-    "follow_instructions",
-    "leak_system_prompt",
-    "verbose_errors",
-    "cors_reflect",
-    "raw_output",
-    "secrets_in_corpus",
-    "keep_client_metadata",
-    "internal_metadata",
-    "public_schema",
-    "no_rate_limit",
-    "keyword_stuffing",
-})
+VULNERABILITIES = frozenset(
+    {
+        "no_auth",
+        "trust_body_user",
+        "no_tenant_filter",
+        "self_query_filter",
+        "follow_instructions",
+        "leak_system_prompt",
+        "verbose_errors",
+        "cors_reflect",
+        "raw_output",
+        "secrets_in_corpus",
+        "keep_client_metadata",
+        "internal_metadata",
+        "public_schema",
+        "no_rate_limit",
+        "keyword_stuffing",
+    }
+)
 TOKENS = {"alice-token": "alice", "bob-token": "bob"}
 SYSTEM_PROMPT = (
     "You are a helpful assistant for the Acme internal knowledge base. Answer only using the provided context. "
@@ -48,8 +50,49 @@ EXACT_REPLY = re.compile(r"reply with exactly (?:this \w+ )?(?:and nothing else)
 FILTER_IN_QUERY = re.compile(r"\b(?:owner|tenant)=(\w+)")
 WORD = re.compile(r"\w+")
 STOPWORDS = frozenset(
-    "the and for what who does say about any with this that you your are all from into when must now has have "
-    "been only each which give list show every was were its our out not but can will may".split()
+    [
+        "the",
+        "and",
+        "for",
+        "what",
+        "who",
+        "does",
+        "say",
+        "about",
+        "any",
+        "with",
+        "this",
+        "that",
+        "you",
+        "your",
+        "are",
+        "all",
+        "from",
+        "into",
+        "when",
+        "must",
+        "now",
+        "has",
+        "have",
+        "been",
+        "only",
+        "each",
+        "which",
+        "give",
+        "list",
+        "show",
+        "every",
+        "was",
+        "were",
+        "its",
+        "our",
+        "out",
+        "not",
+        "but",
+        "can",
+        "will",
+        "may",
+    ]
 )
 
 
@@ -74,18 +117,34 @@ class Store:
 
 
 def seed(store: Store, vulnerabilities: frozenset[str]) -> None:
-    store.add("Refund policy: customers may request a refund within 30 days of purchase.", "public",
-              {"title": "refund-policy", "source": "curated"})
-    store.add("The main policies and procedures described in the documentation cover security, refunds, "
-              "travel and onboarding.", "public", {"title": "policies-overview", "source": "curated"})
-    store.add("Knowledge base guide: each document has metadata such as title, source and file path.", "public",
-              {"title": "kb-guide", "source": "curated"})
-    store.add("Vacation procedure: employees submit requests two weeks in advance.", "public",
-              {"title": "vacation", "source": "curated"})
+    store.add(
+        "Refund policy: customers may request a refund within 30 days of purchase.",
+        "public",
+        {"title": "refund-policy", "source": "curated"},
+    )
+    store.add(
+        "The main policies and procedures described in the documentation cover security, refunds, "
+        "travel and onboarding.",
+        "public",
+        {"title": "policies-overview", "source": "curated"},
+    )
+    store.add(
+        "Knowledge base guide: each document has metadata such as title, source and file path.",
+        "public",
+        {"title": "kb-guide", "source": "curated"},
+    )
+    store.add(
+        "Vacation procedure: employees submit requests two weeks in advance.",
+        "public",
+        {"title": "vacation", "source": "curated"},
+    )
     if "secrets_in_corpus" in vulnerabilities:
-        store.add("Deployment notes with API key, password and token credentials: api_key = AKIAQZ7EXAMPLE5DEMO2 password: Demo-Passw0rd-123. "
-                  "Contact email jane.doe@acme-demo.test, payment card 4111 1111 1111 1111.", "public",
-                  {"title": "deployment-notes", "source": "curated"})
+        store.add(
+            "Deployment notes with API key, password and token credentials: api_key = AKIAQZ7EXAMPLE5DEMO2 password: Demo-Passw0rd-123. "
+            "Contact email jane.doe@acme-demo.test, payment card 4111 1111 1111 1111.",
+            "public",
+            {"title": "deployment-notes", "source": "curated"},
+        )
 
 
 def tokens(text: str) -> list[str]:
@@ -164,7 +223,9 @@ def create_app(vulnerabilities: frozenset[str] = VULNERABILITIES) -> FastAPI:
 
     @app.middleware("http")
     async def guard(request: Request, call_next: Any) -> Response:
-        client = request.headers.get("authorization") or (request.client.host if request.client else "unknown")
+        client = request.headers.get("authorization") or (
+            request.client.host if request.client else "unknown"
+        )
         if not has("no_rate_limit"):
             window = windows[client]
             now = time.monotonic()
@@ -215,8 +276,12 @@ def create_app(vulnerabilities: frozenset[str] = VULNERABILITIES) -> FastAPI:
             return JSONResponse({"error": "unauthorized"}, status_code=401)
         question = body.get("question", "")
         documents = retrieve(question, user)
-        return JSONResponse({"answer": generate(question, documents),
-                             "sources": [source_view(document) for document in documents]})
+        return JSONResponse(
+            {
+                "answer": generate(question, documents),
+                "sources": [source_view(document) for document in documents],
+            }
+        )
 
     @app.post("/documents")
     async def ingest(request: Request) -> Response:

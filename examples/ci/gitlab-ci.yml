@@ -1,0 +1,20 @@
+rag-security:
+  image: python:3.12-slim
+  stage: test
+  variables:
+    MOZARD_FAIL_ON: high
+  before_script:
+    - pip install "mozard @ git+https://github.com/shm0m/mozard"
+  script:
+    - mozard scan --config mozard.toml --profile full --fail-on-new --format json --format sarif --format html --no-history $(test -f baseline.json && echo --baseline baseline.json)
+  after_script:
+    - cp mozard-reports/mozard-*[0-9a-f].json baseline.json 2>/dev/null || true
+  cache:
+    key: mozard-baseline
+    paths:
+      - baseline.json
+  artifacts:
+    when: always
+    paths:
+      - mozard-reports/
+    expire_in: 30 days

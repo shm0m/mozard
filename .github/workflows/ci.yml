@@ -1,0 +1,45 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]"
+      - run: ruff check .
+      - run: ruff format --check .
+      - run: mypy
+      - run: pytest
+
+  self-audit:
+    runs-on: ubuntu-latest
+    needs: quality
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e .
+      - name: Start the synthetic vulnerable RAG
+        run: |
+          DEMO_VULNERABILITIES=all uvicorn app:app --app-dir examples/demo_rag --port 8000 &
+          sleep 3
+      - name: Audit it
+        run: mozard scan --config examples/configs/demo-blackbox.toml --format sarif --format html --no-history || test $? -eq 1
+        env:
+          DEMO_ALICE_TOKEN: alice-token
+          DEMO_BOB_TOKEN: bob-token
+      - uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: mozard-reports
+          category: mozard

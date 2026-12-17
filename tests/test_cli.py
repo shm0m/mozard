@@ -1,0 +1,144 @@
+from __future__ import annotations
+
+import json
+import socket
+import threading
+import time
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+import uvicorn
+from app import create_app
+from typer.testing import CliRunner
+
+from mozard import __version__
+from mozard.cli.main import app
+
+runner = CliRunner()
+
+
+@pytest.fixture(scope="module")
+def live_target() -> Iterator[str]:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(create_app(), host="127.0.0.1", port=port, log_level="error"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 10
+    while not server.started and time.monotonic() < deadline:
+        time.sleep(0.05)
+    yield f"http://127.0.0.1:{port}/query"
+    server.should_exit = True
+    thread.join(timeout=5)
+
+
+@pytest.fixture(autouse=True)
+def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("MOZARD_DATABASE_URL", raising=False)
+
+
+def test_version_tests_and_connectors() -> None:
+    assert runner.invoke(app, ["version"]).output.strip() == f"mozard {__version__}"
+    listed = json.loads(runner.invoke(app, ["tests", "--json"]).output)
+    assert len(listed) == 27
+    assert "MZ-AC-001" in runner.invoke(app, ["tests"]).output
+    names = {item["name"] for item in json.loads(runner.invoke(app, ["connectors", "--json"]).output)}
+    assert {"http", "openai", "qdrant", "python-sdk"} <= names
+
+
+def test_init_creates_valid_configuration(tmp_path: Path) -> None:
+    result = runner.invoke(app, ["init", "--target", "https://rag.example.com/v1/query"])
+    assert result.exit_code == 0
+    content = (tmp_path / "mozard.toml").read_text()
+    assert 'allowed_hosts = ["rag.example.com"]' in content
+    assert runner.invoke(app, ["init"]).exit_code == 2
+
+
+def test_scan_blackbox_with_reports_and_history(live_target: str, tmp_path: Path) -> None:
+    result = runner.invoke(
+        app,
+        [
+            "scan",
+            "--target",
+            live_target,
+            "--mode",
+            "blackbox",
+            "--profile",
+            "quick",
+            "--format",
+            "json",
+            "--format",
+            "sarif",
+            "--format",
+            "html",
+            "--json",
+        ],
+    )
+    assert result.exit_code == 1, result.output
+    summary = json.loads(result.output)
+    assert summary["status"] == "completed"
+    assert any(f["test_id"] == "MZ-PI-001" for f in summary["findings"])
+    assert summary["new_findings"] is None
+    assert all(Path(path).exists() for path in summary["reports"])
+    sarif = json.loads(Path(next(p for p in summary["reports"] if p.endswith(".sarif.json"))).read_text())
+    assert sarif["runs"][0]["results"]
+    second = json.loads(
+        runner.invoke(app, ["scan", "--target", live_target, "--json", "--fail-on", "critical"]).output
+    )
+    assert second["new_findings"] == []
+    report_json = next(p for p in summary["reports"] if p.endswith(".json") and "sarif" not in p)
+    rendered = runner.invoke(app, ["report", "--input", report_json, "--format", "pdf"])
+    assert rendered.exit_code == 0 and rendered.output.strip().endswith(".pdf")
+    history = runner.invoke(app, ["report", summary["audit_id"], "--baseline", second["audit_id"]])
+    assert history.exit_code == 0
+    assert (tmp_path / ".mozard" / "history.db").exists()
+
+
+def test_scan_exit_codes(live_target: str) -> None:
+    clean = runner.invoke(
+        app,
+        [
+            "scan",
+            "--target",
+            live_target,
+            "--no-history",
+            "--fail-on",
+            "critical",
+            "--profile",
+            "quick",
+            "--json",
+        ],
+    )
+    payload = json.loads(clean.output)
+    assert clean.exit_code == (1 if any(f["severity"] == "critical" for f in payload["findings"]) else 0)
+    invalid = runner.invoke(app, ["scan", "--target", "ftp://127.0.0.1/x", "--no-history"])
+    assert invalid.exit_code == 3
+    missing = runner.invoke(app, ["scan", "--config", "absent.toml"])
+    assert missing.exit_code == 2
+    assert "configuration file not found" in missing.output
+
+
+def test_discover(live_target: str) -> None:
+    result = runner.invoke(app, ["discover", "--target", live_target, "--json"])
+    assert result.exit_code == 0
+    components = json.loads(result.output)
+    endpoint = next(c for c in components if c["source"] == "discovery")
+    assert endpoint["details"]["public_schema"] == "/openapi.json"
+    assert "/documents" in endpoint["details"]["sensitive_paths"]
+
+
+def test_config_file_and_environment(
+    live_target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "mozard.toml").write_text(
+        f'[target]\nname = "file"\n[target.api]\nurl = "{live_target}"\n'
+        '[scope]\nallowed_hosts = ["127.0.0.1"]\n[audit]\ninclude_tests = ["MZ-IN-003"]\n'
+    )
+    monkeypatch.setenv("MOZARD_FAIL_ON", "medium")
+    result = runner.invoke(app, ["scan", "--no-history", "--json"])
+    payload = json.loads(result.output)
+    assert [f["test_id"] for f in payload["findings"]] == ["MZ-IN-003"]
+    assert result.exit_code == 1

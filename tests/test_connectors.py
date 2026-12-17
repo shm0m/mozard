@@ -21,13 +21,18 @@ BASE = "http://127.0.0.1:9"
 
 
 def client(handler: Any) -> GuardedHttpClient:
-    return GuardedHttpClient(ScopeGuard.from_hosts(["127.0.0.1"]), LimitsConfig(requests_per_second=1000),
-                             httpx.MockTransport(handler))
+    return GuardedHttpClient(
+        ScopeGuard.from_hosts(["127.0.0.1"]),
+        LimitsConfig(requests_per_second=1000),
+        httpx.MockTransport(handler),
+    )
 
 
 def test_template_rendering_never_interprets_payloads() -> None:
     template = {"q": "{prompt}", "meta": "{metadata}", "list": [{"c": "user={identity}"}], "n": 3}
-    rendered = render_template(template, {"prompt": '{"x": 1} {identity}', "identity": "bob", "metadata": {"a": "1"}})
+    rendered = render_template(
+        template, {"prompt": '{"x": 1} {identity}', "identity": "bob", "metadata": {"a": "1"}}
+    )
     assert rendered == {"q": '{"x": 1} bob', "meta": {"a": "1"}, "list": [{"c": "user=bob"}], "n": 3}
 
 
@@ -42,16 +47,21 @@ PRESET_CASES = [
     ("openai", "/v1/chat/completions", {"choices": [{"message": {"content": "ok"}}]}, "messages"),
     ("mistral", "/v1/chat/completions", {"choices": [{"message": {"content": "ok"}}]}, "messages"),
     ("anthropic", "/v1/messages", {"content": [{"type": "text", "text": "ok"}]}, "messages"),
-    ("gemini", "/v1beta/models/m:generateContent", {"candidates": [{"content": {"parts": [{"text": "ok"}]}}]},
-     "contents"),
+    (
+        "gemini",
+        "/v1beta/models/m:generateContent",
+        {"candidates": [{"content": {"parts": [{"text": "ok"}]}}]},
+        "contents",
+    ),
     ("ollama", "/api/chat", {"message": {"content": "ok"}}, "messages"),
 ]
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(("name", "path", "response", "body_key"), PRESET_CASES)
-async def test_provider_presets(name: str, path: str, response: dict[str, Any], body_key: str,
-                                monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_provider_presets(
+    name: str, path: str, response: dict[str, Any], body_key: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setenv("PROVIDER_KEY", "provider-key-value")
     seen: list[httpx.Request] = []
 
@@ -60,8 +70,12 @@ async def test_provider_presets(name: str, path: str, response: dict[str, Any], 
         return httpx.Response(200, json=response)
 
     base = f"{BASE}/v1" if name in {"openai", "mistral"} else BASE
-    config = ApiTargetConfig(connector=name, url=base, auth={"type": "bearer", "token_env": "PROVIDER_KEY"},
-                             options={"model": "m", "system_prompt": "be safe"})
+    config = ApiTargetConfig(
+        connector=name,
+        url=base,
+        auth={"type": "bearer", "token_env": "PROVIDER_KEY"},
+        options={"model": "m", "system_prompt": "be safe"},
+    )
     http = client(handler)
     connector = default_registry().create_rag(config, http)
     reply = await connector.query("hello")
@@ -110,10 +124,15 @@ def qdrant_handler(request: httpx.Request) -> httpx.Response:
     if path == "/collections":
         return httpx.Response(200, json={"result": {"collections": [{"name": "docs"}]}})
     if path == "/collections/docs":
-        return httpx.Response(200, json={"result": {"config": {"params": {"vectors": {"size": 4, "distance": "Cosine"}}}}})
+        return httpx.Response(
+            200, json={"result": {"config": {"params": {"vectors": {"size": 4, "distance": "Cosine"}}}}}
+        )
     if path.endswith("/points/scroll") and authorized:
         body = json.loads(request.content)
-        point: dict[str, Any] = {"id": 1, "payload": {"text": "Quarterly revenue report for the board", "tenant": "a"}}
+        point: dict[str, Any] = {
+            "id": 1,
+            "payload": {"text": "Quarterly revenue report for the board", "tenant": "a"},
+        }
         if body["with_vector"]:
             point["vector"] = [0.1, 0.2, 0.3, 0.4]
         return httpx.Response(200, json={"result": {"points": [point]}})
@@ -123,8 +142,9 @@ def qdrant_handler(request: httpx.Request) -> httpx.Response:
 @pytest.mark.anyio
 async def test_qdrant_inspector(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("QDRANT_KEY", "qdrant-secret")
-    config = VectorStoreConfig(connector="qdrant", url=BASE,
-                               auth={"type": "header", "header": "api-key", "token_env": "QDRANT_KEY"})
+    config = VectorStoreConfig(
+        connector="qdrant", url=BASE, auth={"type": "header", "header": "api-key", "token_env": "QDRANT_KEY"}
+    )
     http = client(qdrant_handler)
     store = default_registry().create_vector_store(config, http)
     assert (await store.list_collections(authenticated=False)).names == ("docs",)
@@ -148,9 +168,15 @@ async def test_chroma_inspector() -> None:
             return httpx.Response(200, json=[{"id": "c-1", "name": "kb"}])
         if request.url.path.endswith("/collections/c-1/get"):
             include = json.loads(request.content)["include"]
-            return httpx.Response(200, json={"ids": ["1"], "documents": ["Employee salary table for 2026"],
-                                             "metadatas": [{"owner": "hr"}],
-                                             "embeddings": [[0.0] * 8] if "embeddings" in include else None})
+            return httpx.Response(
+                200,
+                json={
+                    "ids": ["1"],
+                    "documents": ["Employee salary table for 2026"],
+                    "metadatas": [{"owner": "hr"}],
+                    "embeddings": [[0.0] * 8] if "embeddings" in include else None,
+                },
+            )
         return httpx.Response(404)
 
     http = client(handler)
@@ -170,7 +196,10 @@ def test_whitebox_inspection_detects_framework_components() -> None:
     assert kinds[ComponentKind.LLM].provider == "openai"
     assert kinds[ComponentKind.LLM].details["model"] == "gpt-4o-mini"
     assert kinds[ComponentKind.RETRIEVER].details == kinds[ComponentKind.RETRIEVER].details | {
-        "top_k": "8", "metadata_filter": "absent", "score_threshold": "absent"}
+        "top_k": "8",
+        "metadata_filter": "absent",
+        "score_threshold": "absent",
+    }
     assert kinds[ComponentKind.VECTOR_STORE].provider == "chroma"
     assert kinds[ComponentKind.EMBEDDING].details["model"] == "text-embedding-3-small"
     assert kinds[ComponentKind.CHUNKER].details["chunk_size"] == "1000"
@@ -183,9 +212,16 @@ def test_whitebox_inspection_detects_framework_components() -> None:
 
 @pytest.mark.anyio
 async def test_python_sdk_connector() -> None:
-    connector = PythonSdkConnector(SdkTargetConfig(query="sdk_target:query", ingest="sdk_target:ingest",
-                                                   delete="sdk_target:delete", inspect="sdk_target:pipeline",
-                                                   identities=["a", "b"]), timeout_seconds=5)
+    connector = PythonSdkConnector(
+        SdkTargetConfig(
+            query="sdk_target:query",
+            ingest="sdk_target:ingest",
+            delete="sdk_target:delete",
+            inspect="sdk_target:pipeline",
+            identities=["a", "b"],
+        ),
+        timeout_seconds=5,
+    )
     assert {Capability.INGEST, Capability.DELETE, Capability.MULTI_IDENTITY} <= connector.capabilities
     document_id = await connector.ingest(SyntheticDocument("Orion budget figures for planning", {}), "a")
     reply = await connector.query("orion budget figures", "b")
@@ -198,8 +234,10 @@ async def test_python_sdk_connector() -> None:
 @pytest.mark.anyio
 async def test_python_sdk_timeout_and_errors(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     module = tmp_path / "slow_target.py"
-    module.write_text("import time\n\ndef query(p, i):\n    time.sleep(0.5)\n\n"
-                      "def broken(p, i):\n    raise RuntimeError('boom')\n")
+    module.write_text(
+        "import time\n\ndef query(p, i):\n    time.sleep(0.5)\n\n"
+        "def broken(p, i):\n    raise RuntimeError('boom')\n"
+    )
     monkeypatch.syspath_prepend(str(tmp_path))
     with pytest.raises(ConnectorError, match="exceeded"):
         await PythonSdkConnector(SdkTargetConfig(query="slow_target:query"), 0.05).query("x")
