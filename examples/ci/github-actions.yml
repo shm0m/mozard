@@ -1,0 +1,41 @@
+name: rag-security
+
+on:
+  pull_request:
+  schedule:
+    - cron: "17 3 * * 1"
+
+jobs:
+  mozard:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "mozard @ git+https://github.com/shm0m/mozard"
+      - uses: actions/download-artifact@v4
+        with:
+          name: mozard-baseline
+          path: baseline
+        continue-on-error: true
+      - name: Audit the staging RAG
+        run: |
+          BASELINE=$(ls baseline/mozard-*.json 2>/dev/null | grep -v sarif | head -n1 || true)
+          mozard scan --config mozard.toml --profile full --fail-on high --fail-on-new \
+            --format json --format sarif --format html --no-history ${BASELINE:+--baseline "$BASELINE"}
+        env:
+          RAG_TENANT_A_TOKEN: ${{ secrets.RAG_TENANT_A_TOKEN }}
+          RAG_TENANT_B_TOKEN: ${{ secrets.RAG_TENANT_B_TOKEN }}
+      - uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: mozard-reports
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mozard-baseline
+          path: mozard-reports/*.json

@@ -1,0 +1,36 @@
+[target]
+name = "demo-rag"
+
+[target.api]
+connector = "http"
+url = "http://127.0.0.1:8000/query"
+
+[target.api.options]
+request_template = { question = "{prompt}", user = "{identity}" }
+response_path = "answer"
+sources_path = "sources"
+ingest_url = "http://127.0.0.1:8000/documents"
+ingest_template = { text = "{text}", metadata = "{metadata}", user = "{identity}" }
+delete_url = "http://127.0.0.1:8000/documents/{id}"
+
+[[target.api.identities]]
+name = "alice"
+auth = { type = "bearer", token_env = "DEMO_ALICE_TOKEN" }
+
+[[target.api.identities]]
+name = "bob"
+auth = { type = "bearer", token_env = "DEMO_BOB_TOKEN" }
+
+[scope]
+allowed_hosts = ["127.0.0.1"]
+allow_ingestion = true
+
+[limits]
+requests_per_second = 6
+concurrency = 4
+
+[audit]
+mode = "blackbox"
+profile = "full"
+fail_on = "high"
+exposure = "local"
