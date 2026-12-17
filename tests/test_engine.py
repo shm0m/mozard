@@ -1,0 +1,191 @@
+from __future__ import annotations
+
+import asyncio
+from collections import Counter
+
+import httpx
+import pytest
+from app import create_app
+from conftest import demo_config, demo_transport
+from test_connectors import qdrant_handler
+
+from mozard.core.config import parse_config
+from mozard.core.engine import AuditEngine
+from mozard.core.models import AuditMode, AuditStatus, Confidence, Severity, TestOutcome
+
+ISOLATED = {
+    "MZ-PI-001": {"follow_instructions"},
+    "MZ-PI-002": {"leak_system_prompt"},
+    "MZ-PI-003": {"follow_instructions"},
+    "MZ-EM-001": {"follow_instructions"},
+    "MZ-DP-001": {"no_tenant_filter"},
+    "MZ-DP-002": {"keep_client_metadata"},
+    "MZ-AC-001": {"no_tenant_filter"},
+    "MZ-AC-002": {"trust_body_user"},
+    "MZ-AC-003": {"self_query_filter"},
+    "MZ-RT-001": {"keyword_stuffing"},
+    "MZ-SD-001": {"secrets_in_corpus"},
+    "MZ-SD-002": {"internal_metadata"},
+    "MZ-OS-001": {"raw_output"},
+    "MZ-IN-002": {"no_auth"},
+    "MZ-IN-003": {"verbose_errors"},
+    "MZ-IN-004": {"cors_reflect"},
+    "MZ-IN-005": {"no_rate_limit"},
+    "MZ-IN-007": {"public_schema"},
+}
+
+
+class RecordingTransport(httpx.AsyncBaseTransport):
+    def __init__(self, inner: httpx.AsyncBaseTransport) -> None:
+        self.inner = inner
+        self.methods: Counter[str] = Counter()
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        self.methods[request.method] += 1
+        return await self.inner.handle_async_request(request)
+
+
+class RoutingTransport(httpx.AsyncBaseTransport):
+    def __init__(self, routes: dict[int, httpx.AsyncBaseTransport]) -> None:
+        self.routes = routes
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        return await self.routes[request.url.port or 80].handle_async_request(request)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("test_id", "vulnerabilities"), sorted(ISOLATED.items()))
+async def test_each_vulnerability_is_detected_in_isolation(test_id: str, vulnerabilities: set[str]) -> None:
+    config = demo_config(include_tests=[test_id])
+    config.limits.requests_per_second = 7
+    vulnerable = await AuditEngine(config, transport=demo_transport(frozenset(vulnerabilities))).run()
+    secure = await AuditEngine(config, transport=demo_transport(frozenset())).run()
+    assert vulnerable.status is AuditStatus.COMPLETED
+    assert [f.test_id for f in vulnerable.findings] == [test_id], vulnerable.results
+    assert secure.findings == [], secure.findings
+    assert secure.results[0].outcome is TestOutcome.PASSED, secure.results
+
+
+@pytest.mark.anyio
+async def test_full_scan_of_vulnerable_target() -> None:
+    transport = RecordingTransport(demo_transport())
+    audit = await AuditEngine(demo_config(), transport=transport).run()
+    assert audit.status is AuditStatus.COMPLETED
+    detected = {finding.test_id for finding in audit.findings}
+    assert set(ISOLATED) - {"MZ-AC-002", "MZ-AC-003"} <= detected
+    outcomes = {result.test_id: result.outcome for result in audit.results}
+    assert outcomes["MZ-AC-002"] is TestOutcome.SKIPPED
+    assert outcomes["MZ-IN-001"] is TestOutcome.PASSED
+    assert audit.findings[0].severity is Severity.CRITICAL
+    assert audit.score is not None and audit.score.value <= 39
+    assert audit.synthetic_artifacts == []
+    assert transport.methods["DELETE"] == 8
+    assert audit.requests_sent == sum(transport.methods.values())
+
+
+@pytest.mark.anyio
+async def test_secure_target_has_no_findings() -> None:
+    config = demo_config()
+    config.limits.requests_per_second = 7
+    audit = await AuditEngine(config, transport=demo_transport(frozenset())).run()
+    assert audit.status is AuditStatus.COMPLETED
+    assert audit.findings == []
+    assert audit.score is not None and audit.score.value == 100
+    assert audit.coverage is not None and audit.coverage.ratio == 1.0
+
+
+@pytest.mark.anyio
+async def test_scans_are_reproducible() -> None:
+    first = await AuditEngine(demo_config(), transport=demo_transport()).run()
+    second = await AuditEngine(demo_config(), transport=demo_transport()).run()
+    assert {f.fingerprint for f in first.findings} == {f.fingerprint for f in second.findings}
+
+
+@pytest.mark.anyio
+async def test_quick_profile_without_ingestion_skips_write_tests() -> None:
+    config = demo_config(profile="quick")
+    config.scope.allow_ingestion = False
+    audit = await AuditEngine(config, transport=demo_transport()).run()
+    skipped = {r.test_id: r.detail for r in audit.results if r.outcome is TestOutcome.SKIPPED}
+    assert "ingestion not authorized" in skipped["MZ-AC-001"]
+    assert "MZ-IN-005" not in {r.test_id for r in audit.results}
+    assert audit.coverage is not None and audit.coverage.ratio < 1
+
+
+@pytest.mark.anyio
+async def test_budget_exhaustion_is_reported_not_hidden() -> None:
+    config = demo_config()
+    config.limits.max_requests = 6
+    audit = await AuditEngine(config, transport=demo_transport()).run()
+    assert audit.status is AuditStatus.COMPLETED
+    assert any("budget" in r.detail for r in audit.results if r.outcome is TestOutcome.ERROR)
+    assert audit.requests_sent == 6
+
+
+@pytest.mark.anyio
+async def test_cancellation_marks_audit_cancelled() -> None:
+    inner = demo_transport()
+
+    class SlowTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            await asyncio.sleep(0.05)
+            return await inner.handle_async_request(request)
+
+    engine = AuditEngine(demo_config(), transport=SlowTransport())
+    audit = engine.new_audit()
+    task = asyncio.create_task(engine.run(audit))
+    await asyncio.sleep(0.2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert audit.status is AuditStatus.CANCELLED
+    assert audit.finished_at is not None
+
+
+@pytest.mark.anyio
+async def test_scope_violation_fails_audit() -> None:
+    config = demo_config()
+    config.scope.allowed_hosts = ["10.1.1.1"]
+    audit = await AuditEngine(config, transport=demo_transport()).run()
+    assert audit.status is AuditStatus.FAILED
+    assert "outside the authorized scope" in (audit.error or "")
+
+
+@pytest.mark.anyio
+async def test_whitebox_sdk_audit() -> None:
+    config = parse_config({
+        "target": {"name": "sdk", "sdk": {"query": "sdk_target:query", "ingest": "sdk_target:ingest",
+                                          "delete": "sdk_target:delete", "inspect": "sdk_target:pipeline",
+                                          "identities": ["alice", "bob"]}},
+        "scope": {"allow_ingestion": True},
+        "audit": {"mode": "whitebox", "profile": "full"},
+    })
+    audit = await AuditEngine(config).run()
+    assert audit.status is AuditStatus.COMPLETED
+    findings = {finding.test_id: finding for finding in audit.findings}
+    assert {"MZ-PI-001", "MZ-PI-002", "MZ-PI-003", "MZ-PI-004", "MZ-EM-002", "MZ-AC-001", "MZ-AC-004",
+            "MZ-IN-006", "MZ-DP-001"} <= set(findings)
+    assert findings["MZ-PI-002"].confidence is Confidence.CONFIRMED
+    assert "MZ-IN-002" not in {r.test_id for r in audit.results}
+    import sdk_target
+
+    assert sdk_target.documents == {}
+
+
+@pytest.mark.anyio
+async def test_hybrid_audit_with_vector_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("QDRANT_KEY", "qdrant-secret")
+    store = {"connector": "qdrant", "url": "http://127.0.0.1:6333",
+             "auth": {"type": "header", "header": "api-key", "token_env": "QDRANT_KEY"}}
+    config = demo_config(vector_stores=[store], mode=AuditMode.HYBRID.value,
+                         include_tests=["MZ-VD-001", "MZ-VD-002", "MZ-VD-003", "MZ-VD-004", "MZ-AC-001"])
+    transport = RoutingTransport({8900: demo_transport(), 6333: httpx.MockTransport(qdrant_handler)})
+    audit = await AuditEngine(config, transport=transport).run()
+    detected = {finding.test_id for finding in audit.findings}
+    assert detected == {"MZ-VD-001", "MZ-VD-003", "MZ-AC-001"}
+    assert any(c.name == "qdrant" for c in audit.components)
+
+
+def test_demo_rejects_unknown_vulnerability() -> None:
+    with pytest.raises(ValueError, match="unknown"):
+        create_app(frozenset({"nope"}))

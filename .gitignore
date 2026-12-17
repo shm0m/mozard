@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+.mozard/
+mozard-reports/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.db
+dist/
+build/
+mozard.toml
