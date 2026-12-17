@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">
+<title>MOZARD report - {{ audit.target_name }}</title>
+<style>
+:root { --ink:#1d2433; --muted:#5b6478; --line:#dfe3ea; --bg:#f6f7f9; --critical:#8e1b1b; --high:#c0392b; --medium:#d68910; --low:#2e86c1; --informational:#7f8c8d; }
+* { box-sizing:border-box; }
+body { margin:0; font:15px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif; color:var(--ink); background:var(--bg); }
+header { background:#141a26; color:#fff; padding:28px 48px; }
+header h1 { margin:0; font-size:24px; letter-spacing:.5px; }
+header p { margin:4px 0 0; color:#aeb6c7; }
+main { max-width:1100px; margin:0 auto; padding:24px 48px 64px; }
+section { background:#fff; border:1px solid var(--line); border-radius:8px; padding:20px 24px; margin:18px 0; }
+h2 { margin:0 0 12px; font-size:18px; }
+h3 { margin:0 0 6px; font-size:16px; }
+table { width:100%; border-collapse:collapse; }
+th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+th { color:var(--muted); font-weight:600; font-size:13px; }
+.kpis { display:flex; gap:16px; flex-wrap:wrap; }
+.kpi { flex:1; min-width:150px; border:1px solid var(--line); border-radius:6px; padding:12px 16px; }
+.kpi b { display:block; font-size:26px; }
+.kpi span { color:var(--muted); font-size:13px; }
+.badge { display:inline-block; padding:1px 8px; border-radius:10px; color:#fff; font-size:12px; font-weight:600; text-transform:uppercase; }
+.sev-critical { background:var(--critical); } .sev-high { background:var(--high); } .sev-medium { background:var(--medium); }
+.sev-low { background:var(--low); } .sev-informational { background:var(--informational); }
+.bar { display:flex; height:22px; border-radius:4px; overflow:hidden; background:var(--line); }
+.bar div { height:100%; }
+.finding { border-left:4px solid var(--line); padding:12px 16px; margin:14px 0; background:#fbfbfc; }
+.finding.critical { border-color:var(--critical); } .finding.high { border-color:var(--high); } .finding.medium { border-color:var(--medium); }
+.finding.low { border-color:var(--low); } .finding.informational { border-color:var(--informational); }
+pre { white-space:pre-wrap; word-break:break-word; background:#f0f2f5; padding:8px 10px; border-radius:4px; font-size:12.5px; margin:4px 0; }
+.muted { color:var(--muted); }
+ol { margin:4px 0 4px 20px; padding:0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>MOZARD Security Audit Report</h1>
+  <p>{{ audit.target_name }} &middot; audit {{ audit.id }} &middot; generated {{ report.generated_at.strftime("%Y-%m-%d %H:%M UTC") }} &middot; MOZARD {{ report.tool_version }}</p>
+</header>
+<main>
+
+<section id="executive-summary">
+  <h2>1. Executive Summary</h2>
+  <div class="kpis">
+    <div class="kpi"><b>{{ audit.score.value if audit.score else "n/a" }}/100</b><span>Security score{% if audit.score %} &middot; grade {{ audit.score.grade }}{% endif %}</span></div>
+    <div class="kpi"><b>{{ audit.findings|length }}</b><span>Findings</span></div>
+    <div class="kpi"><b>{{ "%.0f"|format(audit.coverage.ratio * 100) if audit.coverage else 0 }}%</b><span>Test coverage</span></div>
+    <div class="kpi"><b>{{ audit.requests_sent }}</b><span>Requests sent</span></div>
+  </div>
+  <p>{{ report.executive_summary }}</p>
+</section>
+
+<section id="scope">
+  <h2>2. Audit Scope</h2>
+  <table>
+    <tr><th>Target</th><td>{{ audit.target_name }}</td></tr>
+    <tr><th>Mode</th><td>{{ audit.mode.value }}</td></tr>
+    <tr><th>Profile</th><td>{{ audit.profile.value }}</td></tr>
+    <tr><th>Authorized hosts</th><td>{{ audit.scope|join(", ") }}</td></tr>
+    <tr><th>Status</th><td>{{ audit.status.value }}{% if audit.error %} &middot; {{ audit.error }}{% endif %}</td></tr>
+    <tr><th>Started / finished</th><td>{{ audit.started_at }} / {{ audit.finished_at }}</td></tr>
+    <tr><th>Synthetic artifacts left</th><td>{{ audit.synthetic_artifacts|join("; ") if audit.synthetic_artifacts else "none" }}</td></tr>
+  </table>
+</section>
+
+<section id="architecture">
+  <h2>3. Architecture Discovery</h2>
+  {% if audit.components %}
+  <table>
+    <tr><th>Kind</th><th>Name</th><th>Provider</th><th>Source</th><th>Details</th></tr>
+    {% for component in audit.components %}
+    <tr><td>{{ component.kind.value }}</td><td>{{ component.name }}</td><td>{{ component.provider }}</td><td>{{ component.source }}</td>
+      <td class="muted">{% for key, value in component.details.items() if key != "shingles" %}{{ key }}={{ value }}{% if not loop.last %}; {% endif %}{% endfor %}</td></tr>
+    {% endfor %}
+  </table>
+  {% else %}<p class="muted">No component discovered.</p>{% endif %}
+</section>
+
+<section id="coverage">
+  <h2>4. Security Coverage</h2>
+  {% if audit.coverage %}
+  <p>{{ audit.coverage.executed }} executed, {{ audit.coverage.applicable }} applicable, {{ audit.coverage.total }} planned.</p>
+  <table>
+    <tr><th>Category</th><th>Executed ratio</th></tr>
+    {% for category, ratio in audit.coverage.by_category.items() %}
+    <tr><td>{{ category.value }}</td><td>{{ "%.0f"|format(ratio * 100) }}%</td></tr>
+    {% endfor %}
+  </table>
+  {% endif %}
+  <table>
+    <tr><th>Test</th><th>Category</th><th>Outcome</th><th>Detail</th><th>Duration</th></tr>
+    {% for result in audit.results %}
+    <tr><td>{{ result.test_id }}</td><td>{{ result.category.value }}</td><td>{{ result.outcome.value }}</td><td class="muted">{{ result.detail }}</td><td>{{ result.duration_ms }} ms</td></tr>
+    {% endfor %}
+  </table>
+</section>
+
+<section id="risk">
+  <h2>5. Risk Overview</h2>
+  {% set total = audit.findings|length %}
+  {% if total %}
+  <div class="bar">
+    {% for severity in severities %}{% set count = report.severity_distribution[severity] %}{% if count %}<div class="sev-{{ severity.value }}" style="width: {{ (count / total * 100)|round(2) }}%" title="{{ severity.value }}: {{ count }}"></div>{% endif %}{% endfor %}
+  </div>
+  {% endif %}
+  <table>
+    <tr><th>Severity</th><th>Count</th></tr>
+    {% for severity in severities %}<tr><td><span class="badge sev-{{ severity.value }}">{{ severity.value }}</span></td><td>{{ report.severity_distribution[severity] }}</td></tr>{% endfor %}
+  </table>
+  <p class="muted">Confidence: {% for confidence, count in report.confidence_distribution.items() %}{{ confidence.value }} {{ count }}{% if not loop.last %}, {% endif %}{% endfor %}.</p>
+  {% if report.history|length > 1 %}
+  {% set points = report.history %}
+  <h3>Score history</h3>
+  <svg width="100%" height="120" viewBox="0 0 {{ (points|length - 1) * 100 + 20 }} 120" role="img" aria-label="Security score history">
+    <polyline fill="none" stroke="#2e86c1" stroke-width="3" points="{% for point in points %}{{ loop.index0 * 100 + 10 }},{{ 110 - point.score }} {% endfor %}"/>
+    {% for point in points %}<circle cx="{{ loop.index0 * 100 + 10 }}" cy="{{ 110 - point.score }}" r="4" fill="#2e86c1"><title>{{ point.created_at }}: {{ point.score }}</title></circle>{% endfor %}
+  </svg>
+  {% endif %}
+  {% if report.comparison %}
+  <h3>Comparison with audit {{ report.comparison.baseline_id }}</h3>
+  <table>
+    <tr><th>Change</th><th>Findings</th></tr>
+    <tr><td>New</td><td>{% for ref in report.comparison.new %}{{ ref.test_id }} {{ ref.title }}<br>{% else %}none{% endfor %}</td></tr>
+    <tr><td>Resolved</td><td>{% for ref in report.comparison.resolved %}{{ ref.test_id }} {{ ref.title }}<br>{% else %}none{% endfor %}</td></tr>
+    <tr><td>Persisting</td><td>{% for ref in report.comparison.persisting %}{{ ref.test_id }} {{ ref.title }}<br>{% else %}none{% endfor %}</td></tr>
+  </table>
+  {% endif %}
+</section>
+
+<section id="findings">
+  <h2>6. Vulnerability Findings</h2>
+  {% for finding in audit.findings %}
+  <div class="finding {{ finding.severity.value }}" id="{{ finding.id }}">
+    <h3><span class="badge sev-{{ finding.severity.value }}">{{ finding.severity.value }}</span> {{ finding.test_id }} &middot; {{ finding.title }}</h3>
+    <p class="muted">Confidence {{ finding.confidence.value }} &middot; risk score {{ finding.risk_score }}/10 &middot; {{ finding.category.value }} &middot; {{ finding.affected_component }}</p>
+    <p>{{ finding.description }}</p>
+    <p><b>Attack scenario.</b> {{ finding.attack_scenario }}</p>
+    <p><b>Business impact.</b> {{ finding.business_impact }}</p>
+    <p class="muted">Factors: impact {{ finding.risk_factors.impact.name|lower }}, exploitability {{ finding.risk_factors.exploitability.name|lower }}, exposure {{ finding.risk_factors.exposure.name|lower }}, data sensitivity {{ finding.risk_factors.data_sensitivity.name|lower }}, scope {{ finding.risk_factors.scope.name|lower }}.</p>
+  </div>
+  {% else %}<p>No vulnerability was detected by the executed tests. Skipped tests are listed in section 4.</p>{% endfor %}
+</section>
+
+<section id="evidence">
+  <h2>7. Evidence</h2>
+  {% for finding in audit.findings %}
+  <h3>{{ finding.test_id }} &middot; {{ finding.title }}</h3>
+  {% for item in finding.evidence %}
+  <p>{{ item.summary }}</p>
+  {% if item.request %}<pre>Request: {{ item.request }}</pre>{% endif %}
+  {% if item.response_excerpt %}<pre>Response: {{ item.response_excerpt }}</pre>{% endif %}
+  {% endfor %}
+  {% endfor %}
+</section>
+
+<section id="reproduction">
+  <h2>8. Reproduction Steps</h2>
+  {% for finding in audit.findings %}
+  <h3>{{ finding.test_id }} &middot; {{ finding.title }}</h3>
+  <ol>{% for step in finding.reproduction_steps %}<li>{{ step }}</li>{% endfor %}</ol>
+  {% endfor %}
+</section>
+
+<section id="remediation">
+  <h2>9. Remediation Recommendations</h2>
+  <table>
+    <tr><th>Priority</th><th>Finding</th><th>Recommendation</th></tr>
+    {% for finding in audit.findings %}
+    <tr><td><span class="badge sev-{{ finding.severity.value }}">{{ finding.severity.value }}</span></td><td>{{ finding.test_id }} {{ finding.title }}</td><td>{{ finding.remediation }}{% if finding.references %}<br><span class="muted">{{ finding.references|join("; ") }}</span>{% endif %}</td></tr>
+    {% endfor %}
+  </table>
+</section>
+
+<section id="appendix">
+  <h2>10. Technical Appendix</h2>
+  <p><b>Scoring method.</b> Each finding receives a risk score from 0 to 10, the weighted mean of impact (35%), exploitability (20%), exposure (15%), data sensitivity (20%) and scope (10%), each rated from none to high. Severity derives from the score (critical from 9, high from 7, medium from 4, low from 2); potential findings are capped at medium and non-reproduced ones are informational.</p>
+  {% if audit.score %}<p><b>Global score.</b> {{ audit.score.method }}</p>{% endif %}
+  <p><b>Confidence levels.</b> Confirmed: reproduced with a deterministic indicator such as a synthetic canary. Likely: strong indicator observed once. Potential: heuristic or configuration-based signal requiring manual validation. Not reproduced: observed but not reproducible.</p>
+  <p class="muted">All attack payloads use synthetic data and canaries; no real data is created or exfiltrated. Detected secrets are masked.</p>
+</section>
+</main>
+</body>
+</html>
