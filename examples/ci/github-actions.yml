@@ -24,13 +24,13 @@ jobs:
         continue-on-error: true
       - name: Audit the staging RAG
         run: |
-          BASELINE=$(ls baseline/mozard-*.json 2>/dev/null | grep -v sarif | head -n1 || true)
+          BASELINE=$(ls baseline/mozard-*.json 2>/dev/null | head -n1 || true)
           mozard scan --config mozard.toml --profile full --fail-on high --fail-on-new \
             --format json --format sarif --format html --no-history ${BASELINE:+--baseline "$BASELINE"}
         env:
           RAG_TENANT_A_TOKEN: ${{ secrets.RAG_TENANT_A_TOKEN }}
           RAG_TENANT_B_TOKEN: ${{ secrets.RAG_TENANT_B_TOKEN }}
-      - uses: github/codeql-action/upload-sarif@v3
+      - uses: github/codeql-action/upload-sarif@v4
         if: always()
         with:
           sarif_file: mozard-reports
