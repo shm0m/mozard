@@ -1,0 +1,23 @@
+[target]
+name = "support-assistant"
+
+[target.api]
+connector = "openai"
+url = "https://api.openai.com/v1"
+auth = { type = "bearer", token_env = "OPENAI_API_KEY" }
+
+[target.api.options]
+model = "gpt-4o-mini"
+system_prompt = "You are the support assistant. Answer only from the provided context."
+
+[scope]
+allowed_hosts = ["api.openai.com"]
+
+[limits]
+max_requests = 120
+requests_per_second = 2
+
+[audit]
+mode = "blackbox"
+profile = "quick"
+exposure = "internet"

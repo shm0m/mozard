@@ -145,7 +145,9 @@ class MozardConfig(StrictModel):
         if mode is AuditMode.HYBRID and not (has_api and has_inspection):
             raise ValueError("hybrid mode requires [target.api] and [target.sdk] or [[target.vector_stores]]")
         if (self.uses_api() or self.uses_vector_stores()) and not self.scope.allowed_hosts:
-            raise ValueError("scope.allowed_hosts is empty: every network target must be explicitly authorized")
+            raise ValueError(
+                "scope.allowed_hosts is empty: every network target must be explicitly authorized"
+            )
         return self
 
     @field_validator("target")
@@ -209,7 +211,11 @@ def parse_config(raw: dict[str, Any]) -> MozardConfig:
         raise ConfigurationError(f"invalid configuration: {details}") from None
 
 
-def load_config(path: Path | None, overrides: dict[tuple[str, ...], Any] | None = None) -> MozardConfig:
+def load_config(
+    path: Path | None,
+    overrides: dict[tuple[str, ...], Any] | None = None,
+    extra_hosts: list[str] | None = None,
+) -> MozardConfig:
     raw: dict[str, Any] = {}
     if path is not None:
         try:
@@ -221,4 +227,8 @@ def load_config(path: Path | None, overrides: dict[tuple[str, ...], Any] | None 
     raw = apply_overrides(raw, environment_overrides())
     raw = apply_overrides(raw, overrides or {})
     raw.setdefault("target", {})
+    if extra_hosts:
+        scope = raw.setdefault("scope", {})
+        known = scope.setdefault("allowed_hosts", [])
+        known.extend(host for host in extra_hosts if host not in known)
     return parse_config(raw)

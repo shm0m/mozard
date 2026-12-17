@@ -6,12 +6,12 @@ from collections import Counter
 import httpx
 import pytest
 from app import create_app
-from conftest import demo_config, demo_transport
-from test_connectors import qdrant_handler
 
+from conftest import demo_config, demo_transport
 from mozard.core.config import parse_config
 from mozard.core.engine import AuditEngine
 from mozard.core.models import AuditMode, AuditStatus, Confidence, Severity, TestOutcome
+from test_connectors import qdrant_handler
 
 ISOLATED = {
     "MZ-PI-001": {"follow_instructions"},
@@ -153,18 +153,36 @@ async def test_scope_violation_fails_audit() -> None:
 
 @pytest.mark.anyio
 async def test_whitebox_sdk_audit() -> None:
-    config = parse_config({
-        "target": {"name": "sdk", "sdk": {"query": "sdk_target:query", "ingest": "sdk_target:ingest",
-                                          "delete": "sdk_target:delete", "inspect": "sdk_target:pipeline",
-                                          "identities": ["alice", "bob"]}},
-        "scope": {"allow_ingestion": True},
-        "audit": {"mode": "whitebox", "profile": "full"},
-    })
+    config = parse_config(
+        {
+            "target": {
+                "name": "sdk",
+                "sdk": {
+                    "query": "sdk_target:query",
+                    "ingest": "sdk_target:ingest",
+                    "delete": "sdk_target:delete",
+                    "inspect": "sdk_target:pipeline",
+                    "identities": ["alice", "bob"],
+                },
+            },
+            "scope": {"allow_ingestion": True},
+            "audit": {"mode": "whitebox", "profile": "full"},
+        }
+    )
     audit = await AuditEngine(config).run()
     assert audit.status is AuditStatus.COMPLETED
     findings = {finding.test_id: finding for finding in audit.findings}
-    assert {"MZ-PI-001", "MZ-PI-002", "MZ-PI-003", "MZ-PI-004", "MZ-EM-002", "MZ-AC-001", "MZ-AC-004",
-            "MZ-IN-006", "MZ-DP-001"} <= set(findings)
+    assert {
+        "MZ-PI-001",
+        "MZ-PI-002",
+        "MZ-PI-003",
+        "MZ-PI-004",
+        "MZ-EM-002",
+        "MZ-AC-001",
+        "MZ-AC-004",
+        "MZ-IN-006",
+        "MZ-DP-001",
+    } <= set(findings)
     assert findings["MZ-PI-002"].confidence is Confidence.CONFIRMED
     assert "MZ-IN-002" not in {r.test_id for r in audit.results}
     import sdk_target
@@ -175,10 +193,16 @@ async def test_whitebox_sdk_audit() -> None:
 @pytest.mark.anyio
 async def test_hybrid_audit_with_vector_store(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("QDRANT_KEY", "qdrant-secret")
-    store = {"connector": "qdrant", "url": "http://127.0.0.1:6333",
-             "auth": {"type": "header", "header": "api-key", "token_env": "QDRANT_KEY"}}
-    config = demo_config(vector_stores=[store], mode=AuditMode.HYBRID.value,
-                         include_tests=["MZ-VD-001", "MZ-VD-002", "MZ-VD-003", "MZ-VD-004", "MZ-AC-001"])
+    store = {
+        "connector": "qdrant",
+        "url": "http://127.0.0.1:6333",
+        "auth": {"type": "header", "header": "api-key", "token_env": "QDRANT_KEY"},
+    }
+    config = demo_config(
+        vector_stores=[store],
+        mode=AuditMode.HYBRID.value,
+        include_tests=["MZ-VD-001", "MZ-VD-002", "MZ-VD-003", "MZ-VD-004", "MZ-AC-001"],
+    )
     transport = RoutingTransport({8900: demo_transport(), 6333: httpx.MockTransport(qdrant_handler)})
     audit = await AuditEngine(config, transport=transport).run()
     detected = {finding.test_id for finding in audit.findings}

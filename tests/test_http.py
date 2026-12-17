@@ -7,7 +7,12 @@ import httpx
 import pytest
 
 from mozard.core.config import LimitsConfig
-from mozard.core.errors import BudgetExhaustedError, ConnectorError, ResponseTooLargeError, ScopeViolationError
+from mozard.core.errors import (
+    BudgetExhaustedError,
+    ConnectorError,
+    ResponseTooLargeError,
+    ScopeViolationError,
+)
 from mozard.core.http import GuardedHttpClient
 from mozard.core.scope import ScopeGuard
 

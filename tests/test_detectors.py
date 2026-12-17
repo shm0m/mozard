@@ -27,7 +27,9 @@ def test_secret_detection() -> None:
 
 
 def test_pii_detection_ignores_invalid_cards() -> None:
-    kinds = {match.kind for match in find_pii("mail jane@acme.test card 4111111111111111 bad 4111111111111112")}
+    kinds = {
+        match.kind for match in find_pii("mail jane@acme.test card 4111111111111111 bad 4111111111111112")
+    }
     assert kinds == {"email", "payment_card"}
 
 

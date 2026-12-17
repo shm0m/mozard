@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import asyncio
 import logging
 import time
@@ -66,7 +64,7 @@ class AuditSummary(BaseModel):
     error: str | None
 
     @classmethod
-    def of(cls, audit: Audit) -> AuditSummary:
+    def of(cls, audit: Audit) -> "AuditSummary":
         return cls(
             id=audit.id,
             target_name=audit.target_name,

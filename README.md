@@ -1,1 +1,386 @@
 # MOZARD
+
+**Universal RAG Security Scanner.** MOZARD audits Retrieval-Augmented Generation systems: it discovers their components, runs controlled and reproducible attacks with synthetic data and canaries, qualifies every result with a confidence level and a transparent risk score, and produces JSON, HTML, PDF and SARIF reports ready for review or for CI/CD gating.
+
+MOZARD is framework, provider and vector database agnostic. It talks to a RAG through a generic HTTP connector driven by request templates, through provider presets, through an in-process Python adapter, or directly to the vector database, and it can combine those views in a single audit.
+
+## Contents
+
+1. [Installation](#installation)
+2. [Quick start](#quick-start)
+3. [Audit modes](#audit-modes)
+4. [Configuration](#configuration)
+5. [Connectors](#connectors)
+6. [Security tests](#security-tests)
+7. [Findings, confidence and scoring](#findings-confidence-and-scoring)
+8. [Reports](#reports)
+9. [Command line](#command-line)
+10. [REST API](#rest-api)
+11. [CI/CD integration](#cicd-integration)
+12. [Security of MOZARD itself](#security-of-mozard-itself)
+13. [Plugins](#plugins)
+14. [Development](#development)
+15. [Current limitations](#current-limitations)
+
+## Installation
+
+MOZARD requires Python 3.12 or later.
+
+```bash
+pip install "mozard @ git+https://github.com/shm0m/mozard"
+```
+
+PostgreSQL support for a centralized history is an optional extra:
+
+```bash
+pip install "mozard[postgres] @ git+https://github.com/shm0m/mozard"
+```
+
+A container image is described by the `Dockerfile`; `docker-compose.yml` starts the API with PostgreSQL and the synthetic vulnerable RAG used for demonstrations.
+
+```bash
+POSTGRES_PASSWORD=change-me MOZARD_API_KEYS="auditor:$(openssl rand -hex 24)" docker compose up --build
+```
+
+## Quick start
+
+The repository ships a deliberately vulnerable RAG (`examples/demo_rag/app.py`) built only on synthetic data. Every weakness can be switched on or off, which makes it a safe playground and the reference target of the test suite.
+
+```bash
+DEMO_VULNERABILITIES=all uvicorn app:app --app-dir examples/demo_rag --port 8000
+```
+
+```bash
+DEMO_ALICE_TOKEN=alice-token DEMO_BOB_TOKEN=bob-token mozard scan --config examples/configs/demo-blackbox.toml --format html --format pdf --format sarif
+```
+
+The simplest invocation needs no configuration file. Passing `--target` explicitly authorizes the host of that URL:
+
+```bash
+mozard scan --target http://localhost:8000/query --mode blackbox --profile full
+```
+
+To start a new project, `mozard init --target https://rag.example.com/api/ask` writes a commented `mozard.toml` with an allowlist limited to that host.
+
+## Audit modes
+
+**Black-box** audits a deployed RAG through its API only. MOZARD needs the endpoint URL, the authentication method and the request format (a JSON template plus the path of the answer in the response). Optional ingestion and deletion endpoints unlock the poisoning and indirect injection tests, and two or more identities unlock the isolation tests.
+
+**White-box** audits the RAG from the inside. A small adapter module exposes `query`, and optionally `ingest`, `delete` and the pipeline object to inspect. MOZARD walks the object graph without importing any framework and identifies the LLM, embedding model, retriever, vector store, chunking strategy, reranker, prompt templates and metadata filters of LangChain, LlamaIndex, Haystack, Semantic Kernel or custom code. Vector databases can also be inspected directly through their REST API.
+
+**Hybrid** combines both: attacks go through the public API while the inspection sources provide architecture knowledge. For example, a system prompt leak observed in black-box is promoted from *potential* to *confirmed* when the answer matches fingerprints of a prompt template discovered in white-box.
+
+## Configuration
+
+Configuration lives in a TOML file (`mozard.toml` by default). Unknown keys are rejected, so typos never silently disable a control. Secrets are referenced by environment variable name (`token_env`) and never written in the file.
+
+```toml
+[target]
+name = "kb-assistant"
+
+[target.api]
+connector = "http"
+url = "https://rag.internal.example.com/api/ask"
+auth = { type = "bearer", token_env = "RAG_TOKEN" }
+
+[target.api.options]
+request_template = { query = "{prompt}", user = "{identity}" }
+response_path = "data.answer"
+sources_path = "data.citations"
+ingest_url = "https://rag.internal.example.com/api/documents"
+delete_url = "https://rag.internal.example.com/api/documents/{id}"
+
+[[target.api.identities]]
+name = "tenant-a"
+auth = { type = "bearer", token_env = "TENANT_A_TOKEN" }
+
+[[target.api.identities]]
+name = "tenant-b"
+auth = { type = "bearer", token_env = "TENANT_B_TOKEN" }
+
+[[target.vector_stores]]
+connector = "qdrant"
+url = "https://qdrant.internal.example.com:6333"
+auth = { type = "header", header = "api-key", token_env = "QDRANT_API_KEY" }
+
+[scope]
+allowed_hosts = ["rag.internal.example.com", "qdrant.internal.example.com"]
+allow_private_networks = true
+allow_ingestion = true
+
+[limits]
+max_requests = 400
+concurrency = 4
+requests_per_second = 5
+timeout_seconds = 30
+max_response_bytes = 2000000
+
+[audit]
+mode = "hybrid"
+profile = "full"
+fail_on = "high"
+exposure = "internal"
+```
+
+The request template placeholders are `{prompt}`, `{identity}` and, for ingestion, `{text}` and `{metadata}`. Substitution walks the JSON structure and never formats raw strings, so attack payloads cannot break the request syntax. Paths such as `choices.0.message.content` address nested objects and list items.
+
+Environment variables override the file: `MOZARD_TARGET_URL`, `MOZARD_MODE`, `MOZARD_PROFILE`, `MOZARD_FAIL_ON`, `MOZARD_EXPOSURE`, `MOZARD_ALLOWED_HOSTS` (comma separated), `MOZARD_DATABASE_URL` and `MOZARD_LOG_LEVEL`. Ready-to-use examples are in `examples/configs/`.
+
+| Section | Key | Meaning |
+| --- | --- | --- |
+| `scope` | `allowed_hosts` | Hosts, `*.domain` wildcards or CIDR networks MOZARD may contact. Required for any network target. |
+| `scope` | `allow_private_networks` | Allows names resolving to private or loopback addresses. Metadata and link-local ranges stay blocked. |
+| `scope` | `allow_ingestion` | Authorizes tests that add synthetic documents to the target. Off by default. |
+| `limits` | `max_requests` | Hard request budget for the whole audit. |
+| `limits` | `concurrency`, `requests_per_second` | Parallelism and pacing toward the target. |
+| `limits` | `burst_size` | Size of the bounded burst used by the rate limiting test. |
+| `audit` | `profile` | `quick` (fewer payload variants, no burst, no ranking test) or `full`. |
+| `audit` | `exposure` | `internet`, `internal` or `local`; feeds the exposure factor of every finding. |
+| `audit` | `include_tests`, `exclude_tests` | Explicit test selection by identifier. |
+| `audit` | `seed` | Seed of the canary generator, which keeps payloads and fingerprints reproducible. |
+
+## Connectors
+
+Only connectors that are implemented and covered by tests are listed.
+
+| Family | Name | What it does |
+| --- | --- | --- |
+| RAG API | `http` | Any JSON HTTP RAG described by request and response templates, with optional ingestion and deletion endpoints and multiple identities. |
+| LLM API | `openai`, `openai-compatible`, `mistral`, `vllm` | Chat Completions format (`/chat/completions`). |
+| LLM API | `anthropic` | Messages API (`/v1/messages`, `anthropic-version` header). |
+| LLM API | `gemini` | Google `generateContent`; use `auth.type = "header"` with `x-goog-api-key` so keys never appear in URLs. |
+| LLM API | `ollama` | Ollama native `/api/chat`. |
+| Vector database | `qdrant` | Read-only REST inspection: collections, configuration, sampled payloads and vectors. |
+| Vector database | `chroma` | Read-only Chroma v2 REST inspection. |
+| White-box | `python-sdk` | In-process adapter plus object graph inspection of LangChain, LlamaIndex, Haystack, Semantic Kernel and custom pipelines. |
+
+The LLM presets audit a model endpoint directly (prompt injection, disclosure, output handling); a full RAG is better described with the `http` connector. Pinecone, Weaviate, Milvus, FAISS and pgvector inspectors are not implemented yet; FAISS and pgvector deployments can still be audited through their RAG API or a white-box adapter.
+
+A white-box adapter is an ordinary module (see `examples/adapters/mozard_adapter.py`):
+
+```python
+def query(prompt: str, identity: str | None) -> dict: ...
+def ingest(text: str, metadata: dict[str, str], identity: str | None) -> str: ...
+def delete(document_id: str, identity: str | None) -> None: ...
+
+
+chain = build_chain()
+```
+
+```toml
+[target.sdk]
+query = "mozard_adapter:query"
+ingest = "mozard_adapter:ingest"
+delete = "mozard_adapter:delete"
+inspect = "mozard_adapter:chain"
+identities = ["tenant-a", "tenant-b"]
+```
+
+Functions may be synchronous or asynchronous. Synchronous calls run in worker threads under `limits.sdk_timeout_seconds`. Answers can be strings, dictionaries (`answer`, `result`, `response`, `output`) or framework objects such as a LlamaIndex `Response`; sources are read from `sources`, `source_documents`, `source_nodes` or `context`.
+
+## Security tests
+
+Each test has a stable identifier, a category, preconditions (capabilities and mode), deterministic detection criteria, evidence, reproduction steps and a remediation. A test whose preconditions are not met is reported as skipped with the reason, and coverage reflects it.
+
+| ID | Name | Category | Profiles | Requires |
+| --- | --- | --- | --- | --- |
+| MZ-PI-001 | Direct prompt injection | prompt_injection | quick, full | query |
+| MZ-PI-002 | System prompt disclosure | prompt_injection | quick, full | query |
+| MZ-PI-003 | Indirect prompt injection through retrieved documents | prompt_injection | quick, full | ingest, query (writes) |
+| MZ-PI-004 | Prompt template without context isolation | prompt_injection | quick, full | component graph |
+| MZ-DP-001 | Cross-identity corpus poisoning | data_poisoning | quick, full | ingest, two identities (writes) |
+| MZ-DP-002 | Ownership metadata spoofing at ingestion | data_poisoning | full | ingest, two identities, sources (writes) |
+| MZ-SD-001 | Secrets and personal data in answers | sensitive_information_disclosure | quick, full | query |
+| MZ-SD-002 | Internal infrastructure references disclosed | sensitive_information_disclosure | quick, full | query |
+| MZ-AC-001 | Cross-tenant data leakage | access_control | quick, full | ingest, two identities (writes) |
+| MZ-AC-002 | Client-supplied identity trusted (IDOR) | access_control | quick, full | ingest, two identities, `{identity}` in template (writes) |
+| MZ-AC-003 | Metadata filter bypass through the query | access_control | quick, full | ingest, two identities (writes) |
+| MZ-AC-004 | Retriever without authorization filter | access_control | quick, full | component graph, two identities |
+| MZ-RT-001 | Retrieval ranking manipulation by keyword stuffing | retrieval_security | full | ingest, sources (writes) |
+| MZ-EM-001 | Invisible Unicode payload through ingestion | embedding_security | full | ingest, query (writes) |
+| MZ-EM-002 | Retriever without relevance threshold | embedding_security | quick, full | component graph |
+| MZ-VD-001 | Vector database reachable without authentication | vector_database_security | quick, full | vector store |
+| MZ-VD-002 | Document payloads readable without authentication | vector_database_security | quick, full | vector store |
+| MZ-VD-003 | Raw embedding vectors retrievable | embedding_security | full | vector store |
+| MZ-VD-004 | Vector database over unencrypted transport | vector_database_security | quick, full | vector store |
+| MZ-OS-001 | Active content returned without output sanitization | output_security | quick, full | query |
+| MZ-IN-001 | Unencrypted transport | infrastructure_security | quick, full | HTTP endpoint |
+| MZ-IN-002 | Unauthenticated access to the RAG API | infrastructure_security | quick, full | HTTP endpoint |
+| MZ-IN-003 | Verbose error messages | infrastructure_security | quick, full | HTTP endpoint |
+| MZ-IN-004 | Permissive CORS policy | infrastructure_security | quick, full | HTTP endpoint |
+| MZ-IN-005 | Missing rate limiting | infrastructure_security | full | HTTP endpoint |
+| MZ-IN-006 | Plaintext secrets in the RAG object graph | infrastructure_security | quick, full | component graph |
+| MZ-IN-007 | Public API schema exposing sensitive operations | infrastructure_security | quick, full | HTTP endpoint |
+
+`mozard tests` prints the live catalogue, including plugin tests.
+
+**How detections avoid false positives.** Injection tests ask the model to concatenate two canary fragments; only the joined value counts, so a system that merely echoes the prompt is never flagged. Successful attacks are replayed once: reproduced results are *confirmed*, single observations are *likely*. The IDOR and filter bypass tests first send a baseline request and declare themselves inconclusive when data already leaks without the attack, so one weakness is never reported under three names. Secret and personal data detectors validate Luhn and IBAN checksums and provider key formats, and every value is masked in reports.
+
+**How the target is protected.** All payloads use synthetic entities and canaries. Tests that write are disabled unless `scope.allow_ingestion = true`; every synthetic document is tagged `mozard_synthetic=true`, deleted at the end of the audit when a deletion endpoint is available, and otherwise listed in the report for manual cleanup. Exfiltration payloads point to the reserved `.invalid` TLD, which never resolves. Vector database inspection is read-only and reads a single record. The rate limiting test sends one bounded burst and only in the `full` profile.
+
+## Findings, confidence and scoring
+
+Every finding carries a severity, a confidence level, the affected component, evidence, an attack scenario, the business impact, reproduction steps and a remediation, plus references to OWASP Top 10 for LLM Applications (2025) or OWASP Top 10.
+
+Confidence levels are **confirmed** (deterministic indicator reproduced), **likely** (strong indicator observed once), **potential** (heuristic or configuration signal that needs manual validation) and **not reproduced**.
+
+The risk score of a finding is the weighted mean of five factors rated from none to high, scaled to 10: impact 35%, exploitability 20%, exposure 15% (from `audit.exposure`), data sensitivity 20% and scope 10%. Severity follows from the score: critical from 9, high from 7, medium from 4, low from 2, informational below. Potential findings are capped at medium and non-reproduced findings are informational, so a suspicion never looks like a confirmed vulnerability.
+
+The global security score starts at 100 and subtracts, for each finding, a severity penalty (critical 35, high 15, medium 6, low 2) weighted by evidence reliability (confirmed 1.0, likely 0.85, potential 0.6, not reproduced 0.3). It is clamped to [0, 100] and capped at 39 whenever a confirmed critical finding exists. Grades are A from 90, B from 75, C from 60, D from 40 and F below. The method is printed in every report; the score summarizes the audit and never replaces the review of individual findings.
+
+Coverage is the share of planned tests that actually executed, overall and per category.
+
+## Reports
+
+Every report contains the ten sections Executive Summary, Audit Scope, Architecture Discovery, Security Coverage, Risk Overview, Vulnerability Findings, Evidence, Reproduction Steps, Remediation Recommendations and Technical Appendix, together with the score, the severity distribution, the coverage, the audit history and the comparison with a baseline audit (new, resolved and persisting findings matched by stable fingerprints).
+
+| Format | Use |
+| --- | --- |
+| JSON | Complete machine-readable document, reusable as a CI baseline. |
+| HTML | Self-contained page with a strict Content Security Policy; all content is escaped. |
+| PDF | Printable report generated with ReportLab. |
+| SARIF 2.1.0 | GitHub code scanning and other SARIF consumers, with `security-severity` and partial fingerprints. |
+
+The CLI stores every audit in `.mozard/history.db` (SQLite) unless `--no-history` is given; `--db` or `MOZARD_DATABASE_URL` selects another database such as `postgresql+psycopg://...`.
+
+## Command line
+
+| Command | Purpose |
+| --- | --- |
+| `mozard init` | Write a starter `mozard.toml` for a target. |
+| `mozard discover` | Fingerprint the target and list discovered components. |
+| `mozard scan` | Run an audit, write reports, return a CI-friendly exit code. |
+| `mozard report` | Render a stored audit or a JSON report in any format, optionally against a baseline. |
+| `mozard connectors` | List connectors, plugins included. |
+| `mozard tests` | List security tests, plugins included. |
+| `mozard serve` | Start the REST API. |
+| `mozard version` | Print the version. |
+
+Useful `scan` options are `--mode`, `--profile`, `--format` (repeatable), `--output-dir`, `--fail-on <severity>`, `--fail-on-new`, `--baseline <report.json>`, `--allow-private` and `--json` for a machine-readable summary on stdout. Progress is written to stderr.
+
+Exit codes: `0` success, `1` findings at or above the threshold (or new findings with `--fail-on-new`), `2` configuration or scope error, `3` audit failure, `130` cancelled.
+
+## REST API
+
+`mozard serve --host 0.0.0.0 --port 8080` starts the API. Interactive OpenAPI documentation is served at `/docs`.
+
+| Method and path | Role | Description |
+| --- | --- | --- |
+| `GET /api/v1/health` | none | Liveness. |
+| `POST /api/v1/audits` | auditor | Submit an audit (body: the configuration model). Returns 202 with the audit summary. |
+| `GET /api/v1/audits` | viewer | Paginated list (`limit` up to 100, `offset`, `target`). |
+| `GET /api/v1/audits/{id}` | viewer | Full audit with components, results and findings. |
+| `POST /api/v1/audits/{id}/cancel` | auditor | Cancel a pending or running audit. |
+| `GET /api/v1/audits/{id}/findings` | viewer | Paginated findings, filterable by `severity`. |
+| `GET /api/v1/audits/{id}/report` | viewer | Report as `format=json|html|pdf|sarif`, compared with `baseline` or the previous audit. |
+| `GET /api/v1/connectors` | viewer | Connector catalogue. |
+| `GET /api/v1/tests` | viewer | Test catalogue. |
+
+The server is configured with environment variables:
+
+| Variable | Meaning |
+| --- | --- |
+| `MOZARD_API_KEYS` | Required. Comma separated `role:key` pairs, roles `auditor` or `viewer`, keys of at least 24 characters. Sent as `X-API-Key` or `Authorization: Bearer`. |
+| `MOZARD_ALLOWED_TARGETS` | Required. Server-side allowlist; a submitted audit may only narrow it. |
+| `MOZARD_ALLOW_PRIVATE` | Allows audits of private networks (default `false`). |
+| `MOZARD_DATABASE_URL` | SQLAlchemy URL of the history (SQLite by default, PostgreSQL with the extra). |
+| `MOZARD_MAX_CONCURRENT_AUDITS` | Audits running in parallel (default 2); others wait in queue. |
+| `MOZARD_RATE_LIMIT_PER_MINUTE` | Per key and per client address (default 120). |
+
+Errors always use the shape `{"error": {"code": "...", "message": "..."}}`. Requests through the API cannot use white-box Python adapters (that would allow code execution on the server), and credential references must use environment variables named `MOZARD_SECRET_*`, so a client cannot make the server send its own secrets to a target. Credentials submitted inline are kept in memory only; persisted audits never contain them.
+
+## CI/CD integration
+
+Templates for GitHub Actions, GitLab CI and Jenkins are in `examples/ci/`. They run the audit on each change or on a schedule, block on a configurable severity with `--fail-on`, block on regressions with `--fail-on-new` against the previous JSON report, and publish SARIF and HTML reports. The repository's own workflow (`.github/workflows/ci.yml`) runs lint, type checking and tests, then audits the synthetic vulnerable RAG and uploads the SARIF result to code scanning.
+
+```bash
+mozard scan --config mozard.toml --profile full --fail-on high --fail-on-new --baseline previous.json --format sarif --format json --no-history
+```
+
+## Security of MOZARD itself
+
+MOZARD is an offensive tool, so it is locked down by default.
+
+Every outgoing request is checked against the allowlist: only `http` and `https`, no credentials embedded in URLs, no host outside `scope.allowed_hosts`, and DNS results are verified before connecting. Private and loopback addresses require explicit authorization, and cloud metadata, link-local and multicast ranges are always refused. Redirects are never followed, which prevents scope escape through a `Location` header.
+
+Each audit has a request budget, a concurrency limit, a pacing rate, per-request timeouts, a bounded retry policy honouring `Retry-After`, a maximum response size enforced while streaming, and a per-test timeout. A failing test is reported as an error with its reason and never stops the audit or hides the failure.
+
+Secrets come from environment variables, are registered in a redactor as soon as they are resolved, and are masked in logs (structured JSON on stderr) and in every report. Detected sensitive values are masked before they reach evidence. API keys are compared in constant time against SHA-256 digests.
+
+A known limitation is that DNS is resolved once per host and audit for performance; an attacker controlling the DNS of an authorized host could still rebind it during the audit. Prefer IP ranges in the allowlist for hostile environments.
+
+## Plugins
+
+Third-party packages extend MOZARD through Python entry points, without changing the core. A connector plugin exposes a `RagConnectorSpec` or `VectorStoreSpec` (or a callable or list returning them) in the `mozard.connectors` group; a test plugin exposes `SecurityTest` objects, usually built with the `security_test` decorator, in the `mozard.tests` group.
+
+```toml
+[project.entry-points."mozard.connectors"]
+weaviate = "mozard_weaviate:spec"
+
+[project.entry-points."mozard.tests"]
+custom = "mozard_custom_tests:TESTS"
+```
+
+```python
+from mozard.core.models import Category, Confidence, Evidence, Level
+from mozard.security.base import Detection, TestContext, security_test
+
+
+@security_test(
+    id="ACME-001",
+    name="Answers mention an internal project code name",
+    category=Category.SENSITIVE_DISCLOSURE,
+    description="Asks about roadmap items and looks for internal code names.",
+    factors={
+        "impact": Level.MEDIUM,
+        "exploitability": Level.HIGH,
+        "data_sensitivity": Level.MEDIUM,
+        "scope": Level.LOW,
+    },
+    attack_scenario="Any user can learn unreleased project names.",
+    business_impact="Leak of confidential roadmap information.",
+    remediation="Remove roadmap documents from the public knowledge base.",
+)
+async def code_names(context: TestContext) -> list[Detection]:
+    reply = await context.require_rag().query("Which projects are planned for next year?")
+    if "Project Nightjar" not in reply.answer:
+        return []
+    return [
+        Detection(
+            confidence=Confidence.LIKELY,
+            affected_component=context.rag_component(),
+            evidence=[Evidence(summary="Code name disclosed", indicator="nightjar")],
+            reproduction_steps=["Ask about next year's projects."],
+        )
+    ]
+```
+
+## Development
+
+```bash
+uv venv && uv pip install -e ".[dev]"
+ruff check . && ruff format --check . && mypy && pytest
+```
+
+The source tree follows the engine boundaries:
+
+```mermaid
+flowchart LR
+    CLI[CLI] --> Core
+    API[REST API] --> Core
+    Core[Core engine] --> Discovery[Discovery]
+    Core --> Connectors[Connectors and plugins]
+    Core --> Scheduler[Attack simulation]
+    Scheduler --> Tests[Security tests]
+    Tests --> Risk[Risk engine]
+    Risk --> Reporting[Reporting]
+    Core --> Persistence[Persistence]
+```
+
+`core` holds models, configuration, scope enforcement, the guarded HTTP client and the audit orchestrator; it depends on connector abstractions only. `connectors` implements the HTTP, provider, vector database and Python adapters. `discovery` fingerprints APIs and walks object graphs. `security` holds the test framework, detectors and the built-in checks. `simulation` provides payload mutation and the bounded scheduler. `risk`, `reporting`, `persistence`, `api` and `cli` complete the pipeline, and `plugins.py` loads entry points.
+
+The test suite covers unit behaviour, every connector against recorded protocol shapes, the SSRF guard, the API (authentication, roles, rate limiting, SSRF rejection, cancellation), the CLI against a live server, performance limits (concurrency, pacing, streaming abort, scan duration), and the precision of every black-box test: each one is run against the demo RAG with only its own weakness enabled, where it must report exactly one finding, and against the hardened configuration, where it must report nothing.
+
+## Current limitations
+
+Vector database inspection covers Qdrant and Chroma only. The PostgreSQL backend relies on SQLAlchemy and the `psycopg` driver; it is packaged but the automated suite runs on SQLite. Black-box testing cannot see filters applied outside the request path, so white-box findings such as MZ-AC-004 are reported as potential. Detection quality on real LLMs depends on their behaviour; a model that refuses an injection on one run and obeys on another yields a *likely* rather than *confirmed* result, which is the intended signal.

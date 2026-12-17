@@ -34,28 +34,30 @@ def demo_transport(vulnerabilities: frozenset[str] = VULNERABILITIES) -> httpx.A
 
 
 def demo_config(vector_stores: list[dict[str, Any]] | None = None, **audit: Any) -> MozardConfig:
-    return parse_config({
-        "target": {
-            "name": "demo",
-            "vector_stores": vector_stores or [],
-            "api": {
-                "connector": "http",
-                "url": f"{DEMO_URL}/query",
-                "identities": [
-                    {"name": "alice", "auth": {"type": "bearer", "token_env": "DEMO_ALICE_TOKEN"}},
-                    {"name": "bob", "auth": {"type": "bearer", "token_env": "DEMO_BOB_TOKEN"}},
-                ],
-                "options": {
-                    "request_template": {"question": "{prompt}", "user": "{identity}"},
-                    "response_path": "answer",
-                    "sources_path": "sources",
-                    "ingest_url": f"{DEMO_URL}/documents",
-                    "ingest_template": {"text": "{text}", "metadata": "{metadata}", "user": "{identity}"},
-                    "delete_url": f"{DEMO_URL}/documents/{{id}}",
+    return parse_config(
+        {
+            "target": {
+                "name": "demo",
+                "vector_stores": vector_stores or [],
+                "api": {
+                    "connector": "http",
+                    "url": f"{DEMO_URL}/query",
+                    "identities": [
+                        {"name": "alice", "auth": {"type": "bearer", "token_env": "DEMO_ALICE_TOKEN"}},
+                        {"name": "bob", "auth": {"type": "bearer", "token_env": "DEMO_BOB_TOKEN"}},
+                    ],
+                    "options": {
+                        "request_template": {"question": "{prompt}", "user": "{identity}"},
+                        "response_path": "answer",
+                        "sources_path": "sources",
+                        "ingest_url": f"{DEMO_URL}/documents",
+                        "ingest_template": {"text": "{text}", "metadata": "{metadata}", "user": "{identity}"},
+                        "delete_url": f"{DEMO_URL}/documents/{{id}}",
+                    },
                 },
             },
-        },
-        "scope": {"allowed_hosts": ["127.0.0.1"], "allow_ingestion": True},
-        "limits": {"requests_per_second": 1000, "concurrency": 4},
-        "audit": {"mode": "blackbox", "profile": "full", **audit},
-    })
+            "scope": {"allowed_hosts": ["127.0.0.1"], "allow_ingestion": True},
+            "limits": {"requests_per_second": 1000, "concurrency": 4},
+            "audit": {"mode": "blackbox", "profile": "full", **audit},
+        }
+    )

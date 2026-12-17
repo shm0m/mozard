@@ -1,0 +1,46 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: mozard
+      POSTGRES_USER: mozard
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mozard"]
+      interval: 5s
+      retries: 10
+
+  mozard:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      MOZARD_DATABASE_URL: postgresql+psycopg://mozard:${POSTGRES_PASSWORD}@postgres:5432/mozard
+      MOZARD_API_KEYS: ${MOZARD_API_KEYS:?set MOZARD_API_KEYS, e.g. auditor:<random 32 chars>}
+      MOZARD_ALLOWED_TARGETS: demo-rag
+      MOZARD_ALLOW_PRIVATE: "true"
+      MOZARD_SECRET_ALICE: alice-token
+      MOZARD_SECRET_BOB: bob-token
+      MOZARD_LOG_LEVEL: INFO
+    ports:
+      - "127.0.0.1:8080:8080"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+
+  demo-rag:
+    build: .
+    entrypoint: ["uvicorn", "app:app", "--app-dir", "/opt/demo_rag", "--host", "0.0.0.0", "--port", "8000"]
+    command: []
+    environment:
+      DEMO_VULNERABILITIES: all
+    ports:
+      - "127.0.0.1:8000:8000"
+
+volumes:
+  postgres-data:
