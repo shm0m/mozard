@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ipaddress
 import json
 from typing import Any
 
@@ -10,12 +11,14 @@ from mozard.connectors.base import Capability, SyntheticDocument
 from mozard.connectors.http_api import extract_path, render_template
 from mozard.connectors.python_sdk import PythonSdkConnector, normalize_reply
 from mozard.connectors.registry import default_registry
-from mozard.core.config import ApiTargetConfig, LimitsConfig, SdkTargetConfig, VectorStoreConfig
-from mozard.core.errors import ConfigurationError, ConnectorError
+from mozard.core.config import ApiTargetConfig, LimitsConfig, SdkTargetConfig, VectorStoreConfig, parse_config
+from mozard.core.engine import AuditEngine
+from mozard.core.errors import ConfigurationError, ConnectorError, ScopeViolationError
 from mozard.core.http import GuardedHttpClient
-from mozard.core.models import ComponentKind
+from mozard.core.models import ComponentKind, TestOutcome
 from mozard.core.scope import ScopeGuard
 from mozard.discovery.whitebox import inspect_object_graph
+from mozard.security.registry import default_test_registry
 
 BASE = "http://127.0.0.1:9"
 
@@ -188,6 +191,179 @@ async def test_chroma_inspector() -> None:
     await http.aclose()
 
 
+@pytest.mark.anyio
+async def test_weaviate_inspector(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        authorized = request.headers.get("authorization") == "Bearer weaviate-secret"
+        if request.url.path == "/v1/meta":
+            return httpx.Response(200, json={"version": "1.28.2", "modules": {"text2vec-openai": {}}})
+        if request.url.path == "/v1/schema":
+            return httpx.Response(
+                200,
+                json={
+                    "classes": [
+                        {
+                            "class": "Article",
+                            "vectorizer": "text2vec-openai",
+                            "multiTenancyConfig": {"enabled": False},
+                        }
+                    ]
+                },
+            )
+        if request.url.path == "/v1/objects" and authorized:
+            assert request.url.params["class"] == "Article"
+            item: dict[str, Any] = {
+                "id": "u-1",
+                "properties": {"body": "Merger negotiation notes for Q3 board"},
+            }
+            if request.url.params.get("include") == "vector":
+                item["vector"] = [0.5] * 6
+            return httpx.Response(200, json={"objects": [item]})
+        return httpx.Response(401)
+
+    monkeypatch.setenv("WEAVIATE_KEY", "weaviate-secret")
+    config = VectorStoreConfig(
+        connector="weaviate", url=BASE, auth={"type": "bearer", "token_env": "WEAVIATE_KEY"}
+    )
+    http = client(handler)
+    store = default_registry().create_vector_store(config, http)
+    assert (await store.list_collections(authenticated=False)).names == ("Article",)
+    sample = await store.sample("Article", with_vectors=True)
+    assert (sample.payload_fields, sample.text_exposed, sample.vector_dimensions) == (("body",), True, 6)
+    assert (await store.sample("Article", with_vectors=False, authenticated=False)).status == 401
+    details = (await store.components())[0].details
+    assert details["version"] == "1.28.2"
+    assert details["modules"] == "text2vec-openai"
+    assert details["collection.Article"] == "vectorizer=text2vec-openai multi_tenancy=false"
+    await http.aclose()
+
+
+def milvus_handler(request: httpx.Request) -> httpx.Response:
+    body = json.loads(request.content)
+    assert body["dbName"] == "default"
+    if request.headers.get("authorization") != "Bearer root:Milvus":
+        return httpx.Response(200, json={"code": 1800, "message": "user hasn't authenticated"})
+    path = request.url.path
+    if path == "/v2/vectordb/collections/list":
+        return httpx.Response(200, json={"code": 0, "data": ["kb"]})
+    if path == "/v2/vectordb/collections/describe":
+        fields = [
+            {"name": "id", "type": "Int64", "primaryKey": True, "params": []},
+            {"name": "text", "type": "VarChar", "params": [{"key": "max_length", "value": "512"}]},
+            {"name": "embedding", "type": "FloatVector", "params": [{"key": "dim", "value": "16"}]},
+        ]
+        return httpx.Response(200, json={"code": 0, "data": {"collectionName": "kb", "fields": fields}})
+    if path == "/v2/vectordb/entities/query":
+        if body["collectionName"] == "unloaded":
+            return httpx.Response(200, json={"code": 101, "message": "collection not loaded"})
+        row: dict[str, Any] = {"id": 7, "text": "Internal incident postmortem for payments"}
+        if "embedding" in body["outputFields"]:
+            row["embedding"] = [0.1] * 16
+        return httpx.Response(200, json={"code": 0, "data": [row]})
+    return httpx.Response(404)
+
+
+@pytest.mark.anyio
+async def test_milvus_inspector_maps_error_codes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MILVUS_TOKEN", "root:Milvus")
+    config = VectorStoreConfig(
+        connector="milvus", url=BASE, auth={"type": "bearer", "token_env": "MILVUS_TOKEN"}
+    )
+    http = client(milvus_handler)
+    store = default_registry().create_vector_store(config, http)
+    anonymous = await store.list_collections(authenticated=False)
+    assert (anonymous.status, anonymous.names) == (401, ())
+    assert (await store.list_collections()).names == ("kb",)
+    without_vectors = await store.sample("kb", with_vectors=False)
+    assert (without_vectors.payload_fields, without_vectors.text_exposed) == (("id", "text"), True)
+    assert without_vectors.vector_dimensions is None
+    assert (await store.sample("kb", with_vectors=True)).vector_dimensions == 16
+    assert (await store.sample("unloaded", with_vectors=False)).status == 400
+    assert (await store.components())[0].details["collection.kb"] == "embedding:FloatVector:16"
+    await http.aclose()
+
+
+@pytest.mark.anyio
+async def test_pinecone_inspector_uses_index_data_plane(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen_hosts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_hosts.append(request.url.host)
+        assert request.headers["x-pinecone-api-version"] == "2025-04"
+        if request.headers.get("api-key") != "pc-secret":
+            return httpx.Response(401, json={"error": {"code": "UNAUTHENTICATED"}})
+        if request.url.path == "/indexes":
+            index = {
+                "name": "kb",
+                "dimension": 4,
+                "metric": "cosine",
+                "host": "kb-abc123.svc.aped-4627-b74a.pinecone.io",
+                "spec": {"serverless": {"cloud": "aws", "region": "us-east-1"}},
+                "deletion_protection": "disabled",
+            }
+            return httpx.Response(200, json={"indexes": [index]})
+        if request.url.path == "/vectors/list":
+            return httpx.Response(200, json={"vectors": [{"id": "doc#1"}], "namespace": ""})
+        if request.url.path == "/vectors/fetch":
+            assert request.url.params["ids"] == "doc#1"
+            record = {
+                "id": "doc#1",
+                "values": [0.1, 0.2, 0.3, 0.4],
+                "metadata": {"text": "Customer churn analysis draft"},
+            }
+            return httpx.Response(200, json={"vectors": {"doc#1": record}})
+        return httpx.Response(404)
+
+    monkeypatch.setenv("PINECONE_KEY", "pc-secret")
+    config = VectorStoreConfig(
+        connector="pinecone",
+        url="https://api.pinecone.io",
+        auth={"type": "header", "header": "Api-Key", "token_env": "PINECONE_KEY"},
+    )
+    http = GuardedHttpClient(
+        ScopeGuard.from_hosts(["api.pinecone.io", "*.pinecone.io", "198.51.100.7"]),
+        LimitsConfig(requests_per_second=1000),
+        httpx.MockTransport(handler),
+    )
+    http.guard._verified.update(
+        {
+            ("api.pinecone.io", 443): (ipaddress.ip_address("198.51.100.7"),),
+            ("kb-abc123.svc.aped-4627-b74a.pinecone.io", 443): (ipaddress.ip_address("198.51.100.7"),),
+        }
+    )
+    store = default_registry().create_vector_store(config, http)
+    assert (await store.list_collections(authenticated=False)).status == 401
+    sample = await store.sample("kb", with_vectors=True)
+    assert (sample.payload_fields, sample.text_exposed, sample.vector_dimensions) == (("text",), True, 4)
+    assert "kb-abc123.svc.aped-4627-b74a.pinecone.io" in seen_hosts
+    details = (await store.components())[0].details
+    assert (
+        details["collection.kb"] == "dimension=4 metric=cosine spec=serverless deletion_protection=disabled"
+    )
+    await http.aclose()
+
+
+@pytest.mark.anyio
+async def test_pinecone_data_plane_must_stay_in_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"indexes": [{"name": "kb", "host": "attacker.example"}]})
+
+    monkeypatch.setenv("PINECONE_KEY", "pc-secret")
+    config = VectorStoreConfig(
+        connector="pinecone",
+        url="https://api.pinecone.io",
+        auth={"type": "header", "header": "Api-Key", "token_env": "PINECONE_KEY"},
+    )
+    http = GuardedHttpClient(
+        ScopeGuard.from_hosts(["api.pinecone.io"]), LimitsConfig(), httpx.MockTransport(handler)
+    )
+    http.guard._verified[("api.pinecone.io", 443)] = (ipaddress.ip_address("198.51.100.7"),)
+    store = default_registry().create_vector_store(config, http)
+    with pytest.raises(ScopeViolationError):
+        await store.sample("kb", with_vectors=False)
+    await http.aclose()
+
+
 def test_whitebox_inspection_detects_framework_components() -> None:
     import sdk_target
 
@@ -261,3 +437,37 @@ def test_reply_normalization() -> None:
     assert reply.sources[0].text == "chunk"
     assert reply.sources[0].metadata == {"page": "2"}
     assert normalize_reply("plain").answer == "plain"
+
+
+@pytest.mark.anyio
+async def test_unavailable_samples_are_inconclusive_not_safe() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/v2/vectordb/collections/list":
+            return httpx.Response(200, json={"code": 0, "data": ["unloaded"]})
+        if path == "/v2/vectordb/collections/describe":
+            fields = [{"name": "text", "type": "VarChar", "params": []}]
+            return httpx.Response(200, json={"code": 0, "data": {"fields": fields}})
+        return httpx.Response(200, json={"code": 101, "message": "collection not loaded"})
+
+    config = parse_config(
+        {
+            "target": {"name": "milvus", "vector_stores": [{"connector": "milvus", "url": BASE}]},
+            "scope": {"allowed_hosts": ["127.0.0.1"]},
+            "limits": {"requests_per_second": 1000},
+            "audit": {"mode": "whitebox", "include_tests": ["MZ-VD-001", "MZ-VD-002", "MZ-VD-003"]},
+        }
+    )
+    engine = AuditEngine(
+        config,
+        connectors=default_registry(),
+        tests=default_test_registry(),
+        transport=httpx.MockTransport(handler),
+    )
+    audit = await engine.run(engine.new_audit())
+    outcomes = {result.test_id: result.outcome for result in audit.results}
+    assert outcomes == {
+        "MZ-VD-001": TestOutcome.VULNERABLE,
+        "MZ-VD-002": TestOutcome.SKIPPED,
+        "MZ-VD-003": TestOutcome.SKIPPED,
+    }

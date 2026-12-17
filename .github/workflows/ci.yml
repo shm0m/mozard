@@ -7,7 +7,22 @@ on:
 jobs:
   quality:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_PASSWORD: mozard-ci
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    env:
+      MOZARD_TEST_POSTGRES_URL: postgresql://postgres:mozard-ci@127.0.0.1:5432/postgres
     steps:
+      - name: Trust the synthetic anonymous roles used by the pgvector tests
+        run: |
+          docker exec ${{ job.services.postgres.id }} sh -c \
+            "sed -i '1i host all /^mozard_anon_ all trust' /var/lib/postgresql/data/pg_hba.conf"
+          docker exec ${{ job.services.postgres.id }} psql -U postgres -c "SELECT pg_reload_conf()"
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:

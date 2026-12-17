@@ -27,7 +27,7 @@ class StrictModel(BaseModel):
 
 
 class AuthConfig(StrictModel):
-    type: Literal["none", "bearer", "header"] = "none"
+    type: Literal["none", "bearer", "header", "password"] = "none"
     header: str = "Authorization"
     token_env: str | None = None
     token: SecretStr | None = None
@@ -55,6 +55,8 @@ class AuthConfig(StrictModel):
         value = self.secret()
         if value is None:
             return {}
+        if self.type == "password":
+            raise ConfigurationError("password authentication only applies to database connectors")
         if self.type == "bearer":
             return {self.header: f"Bearer {value}"}
         return {self.header: value}
