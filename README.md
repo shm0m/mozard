@@ -152,9 +152,30 @@ Only connectors that are implemented and covered by tests are listed.
 | LLM API | `ollama` | Ollama native `/api/chat`. |
 | Vector database | `qdrant` | Read-only REST inspection: collections, configuration, sampled payloads and vectors. |
 | Vector database | `chroma` | Read-only Chroma v2 REST inspection. |
+| Vector database | `weaviate` | Read-only REST inspection: schema, modules, vectorizers, multi-tenancy, sampled objects and vectors. |
+| Vector database | `milvus` | Milvus v2 REST inspection (`/v2/vectordb`): collections, field schemas, sampled entities. Error codes returned with HTTP 200 are mapped to failures. |
+| Vector database | `pinecone` | Control plane index listing and data plane `list` and `fetch` on the index host. |
+| Vector database | `pgvector` | PostgreSQL inspection over read-only SQL sessions: tables with `vector`, `halfvec` or `sparsevec` columns, row level security, index methods, role privileges and TLS. Requires `mozard[postgres]`. |
 | White-box | `python-sdk` | In-process adapter plus object graph inspection of LangChain, LlamaIndex, Haystack, Semantic Kernel and custom pipelines. |
 
-The LLM presets audit a model endpoint directly (prompt injection, disclosure, output handling); a full RAG is better described with the `http` connector. Pinecone, Weaviate, Milvus, FAISS and pgvector inspectors are not implemented yet; FAISS and pgvector deployments can still be audited through their RAG API or a white-box adapter.
+The LLM presets audit a model endpoint directly (prompt injection, disclosure, output handling); a full RAG is better described with the `http` connector. FAISS is an in-process library with no network surface, so it is audited through the white-box adapter, whose object graph inspection identifies it, rather than through a database inspector.
+
+Vector database inspectors only read. They list collections, sample one record and report field names, never record content. Each connector has its own authentication form:
+
+```toml
+[[target.vector_stores]]
+connector = "pinecone"
+url = "https://api.pinecone.io"
+auth = { type = "header", header = "Api-Key", token_env = "PINECONE_API_KEY" }
+
+[[target.vector_stores]]
+connector = "pgvector"
+url = "postgresql://pg.internal.example.com:5432/rag"
+auth = { type = "password", token_env = "PGVECTOR_PASSWORD" }
+options = { user = "mozard_auditor", sslmode = "verify-full" }
+```
+
+Pinecone serves each index from its own host, so the allowlist needs `*.pinecone.io` (or the exact index hosts) next to `api.pinecone.io`. For pgvector, the anonymous checks connect as the configured role with `require_auth=none`: they succeed only when the server lets that role in without any password, which is exactly what MZ-VD-001 reports. Every session is opened with `default_transaction_read_only` and a statement timeout, ignores `~/.pgpass`, and connects to the address that the scope guard verified. A complete example is in `examples/configs/whitebox-vector-stores.toml`.
 
 A white-box adapter is an ordinary module (see `examples/adapters/mozard_adapter.py`):
 
@@ -301,7 +322,7 @@ mozard scan --config mozard.toml --profile full --fail-on high --fail-on-new --b
 
 MOZARD is an offensive tool, so it is locked down by default.
 
-Every outgoing request is checked against the allowlist: only `http` and `https`, no credentials embedded in URLs, no host outside `scope.allowed_hosts`, and DNS results are verified before connecting. Private and loopback addresses require explicit authorization, and cloud metadata, link-local and multicast ranges are always refused. Redirects are never followed, which prevents scope escape through a `Location` header.
+Every outgoing request is checked against the allowlist: only `http` and `https` (plus `postgresql` for the pgvector connector), no credentials embedded in URLs, no host outside `scope.allowed_hosts`, and DNS results are verified before connecting. Private and loopback addresses require explicit authorization, and cloud metadata, link-local and multicast ranges are always refused. Redirects are never followed, which prevents scope escape through a `Location` header.
 
 Each audit has a request budget, a concurrency limit, a pacing rate, per-request timeouts, a bounded retry policy honouring `Retry-After`, a maximum response size enforced while streaming, and a per-test timeout. A failing test is reported as an error with its reason and never stops the audit or hides the failure.
 
@@ -362,6 +383,12 @@ uv venv && uv pip install -e ".[dev]"
 ruff check . && ruff format --check . && mypy && pytest
 ```
 
+The pgvector tests run against a real PostgreSQL server with the `vector` extension when `MOZARD_TEST_POSTGRES_URL` holds a superuser DSN, and are skipped otherwise. They create a throwaway database and roles, and need a `pg_hba.conf` line that trusts the synthetic anonymous roles, as the CI workflow sets up:
+
+```text
+host all /^mozard_anon_ all trust
+```
+
 The source tree follows the engine boundaries:
 
 ```mermaid
@@ -379,8 +406,8 @@ flowchart LR
 
 `core` holds models, configuration, scope enforcement, the guarded HTTP client and the audit orchestrator; it depends on connector abstractions only. `connectors` implements the HTTP, provider, vector database and Python adapters. `discovery` fingerprints APIs and walks object graphs. `security` holds the test framework, detectors and the built-in checks. `simulation` provides payload mutation and the bounded scheduler. `risk`, `reporting`, `persistence`, `api` and `cli` complete the pipeline, and `plugins.py` loads entry points.
 
-The test suite covers unit behaviour, every connector against recorded protocol shapes, the SSRF guard, the API (authentication, roles, rate limiting, SSRF rejection, cancellation), the CLI against a live server, performance limits (concurrency, pacing, streaming abort, scan duration), and the precision of every black-box test: each one is run against the demo RAG with only its own weakness enabled, where it must report exactly one finding, and against the hardened configuration, where it must report nothing.
+The test suite covers unit behaviour, every REST connector against recorded protocol shapes, the pgvector connector against a live PostgreSQL, the SSRF guard, the API (authentication, roles, rate limiting, SSRF rejection, cancellation), the CLI against a live server, performance limits (concurrency, pacing, streaming abort, scan duration), and the precision of every black-box test: each one is run against the demo RAG with only its own weakness enabled, where it must report exactly one finding, and against the hardened configuration, where it must report nothing.
 
 ## Current limitations
 
-Vector database inspection covers Qdrant and Chroma only. The PostgreSQL backend relies on SQLAlchemy and the `psycopg` driver; it is packaged but the automated suite runs on SQLite. Black-box testing cannot see filters applied outside the request path, so white-box findings such as MZ-AC-004 are reported as potential. Detection quality on real LLMs depends on their behaviour; a model that refuses an injection on one run and obeys on another yields a *likely* rather than *confirmed* result, which is the intended signal.
+The Qdrant, Chroma, Weaviate, Milvus and Pinecone inspectors are tested against the documented response shapes of their APIs, not against live servers; pgvector is the only vector database exercised end to end. Milvus sampling requires the collection to be loaded, and Pinecone sampling relies on the `list` operation, which only serverless indexes provide; in both cases an unavailable sample is reported as inconclusive, not as safe. The PostgreSQL persistence backend relies on SQLAlchemy and the `psycopg` driver; it is packaged but the automated suite runs it on SQLite. Black-box testing cannot see filters applied outside the request path, so white-box findings such as MZ-AC-004 are reported as potential. Detection quality on real LLMs depends on their behaviour; a model that refuses an injection on one run and obeys on another yields a *likely* rather than *confirmed* result, which is the intended signal.

@@ -1,0 +1,40 @@
+[target]
+name = "knowledge-base-stores"
+
+[[target.vector_stores]]
+connector = "weaviate"
+url = "https://weaviate.internal.example.com"
+auth = { type = "bearer", token_env = "WEAVIATE_API_KEY" }
+
+[[target.vector_stores]]
+connector = "milvus"
+url = "https://milvus.internal.example.com:19530"
+auth = { type = "bearer", token_env = "MILVUS_TOKEN" }
+options = { database = "default" }
+
+[[target.vector_stores]]
+connector = "pinecone"
+url = "https://api.pinecone.io"
+auth = { type = "header", header = "Api-Key", token_env = "PINECONE_API_KEY" }
+options = { namespace = "" }
+
+[[target.vector_stores]]
+connector = "pgvector"
+url = "postgresql://pg.internal.example.com:5432/rag"
+auth = { type = "password", token_env = "PGVECTOR_PASSWORD" }
+options = { user = "mozard_auditor", sslmode = "verify-full" }
+
+[scope]
+allowed_hosts = [
+    "weaviate.internal.example.com",
+    "milvus.internal.example.com",
+    "api.pinecone.io",
+    "*.pinecone.io",
+    "pg.internal.example.com",
+]
+allow_private_networks = true
+
+[audit]
+mode = "whitebox"
+profile = "full"
+exposure = "internal"

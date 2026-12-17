@@ -77,6 +77,11 @@ def _looks_like_ip(value: str) -> bool:
     return True
 
 
+WEB_SCHEMES = frozenset({"http", "https"})
+POSTGRES_SCHEMES = frozenset({"postgresql", "postgres"})
+DEFAULT_PORTS = {"http": 80, "https": 443, "postgresql": 5432, "postgres": 5432}
+
+
 @dataclass
 class ScopeGuard:
     rules: tuple[HostRule, ...]
@@ -87,31 +92,32 @@ class ScopeGuard:
     def from_hosts(cls, hosts: Iterable[str], allow_private_networks: bool = False) -> ScopeGuard:
         return cls(tuple(HostRule.parse(host) for host in hosts), allow_private_networks)
 
-    def check_url_syntax(self, url: str) -> tuple[str, int]:
+    def check_url_syntax(self, url: str, schemes: frozenset[str] = WEB_SCHEMES) -> tuple[str, int]:
         parts = urlsplit(url)
-        if parts.scheme not in {"http", "https"}:
-            raise ScopeViolationError(f"unsupported scheme in {url!r}: only http and https are allowed")
+        if parts.scheme not in schemes:
+            raise ScopeViolationError(f"unsupported scheme in {url!r}: allowed schemes are {sorted(schemes)}")
         if parts.username or parts.password:
             raise ScopeViolationError("credentials embedded in URLs are forbidden")
         host = (parts.hostname or "").rstrip(".").lower()
         if not host:
             raise ScopeViolationError(f"missing host in {url!r}")
         try:
-            port = parts.port or (443 if parts.scheme == "https" else 80)
+            port = parts.port or DEFAULT_PORTS[parts.scheme]
         except ValueError:
             raise ScopeViolationError(f"invalid port in {url!r}") from None
         if not any(rule.matches_host(host) for rule in self.rules):
             raise ScopeViolationError(f"host {host!r} is outside the authorized scope")
         return host, port
 
-    async def check(self, url: str) -> None:
-        host, port = self.check_url_syntax(url)
+    async def check(self, url: str, schemes: frozenset[str] = WEB_SCHEMES) -> tuple[IpAddress, ...]:
+        host, port = self.check_url_syntax(url, schemes)
         if (host, port) in self._verified:
-            return
+            return self._verified[host, port]
         addresses = await self._resolve(host, port)
         for address in addresses:
             self._check_address(host, address)
         self._verified[host, port] = addresses
+        return addresses
 
     def _check_address(self, host: str, address: IpAddress) -> None:
         if any(address in network for network in ALWAYS_BLOCKED):

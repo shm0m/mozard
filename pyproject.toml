@@ -22,7 +22,7 @@ dependencies = [
 
 [project.optional-dependencies]
 postgres = ["psycopg[binary]>=3.2"]
-dev = ["mypy>=1.11", "pytest>=8.3", "ruff>=0.6", "types-reportlab"]
+dev = ["mypy>=1.11", "psycopg[binary]>=3.2", "pytest>=8.3", "ruff>=0.6", "types-reportlab"]
 
 [project.scripts]
 mozard = "mozard.cli.main:app"
@@ -43,6 +43,7 @@ ignore = ["PLR0913", "PLR2004", "PLR0911", "PLR0912", "S101", "E501", "ASYNC109"
 "tests/**" = ["S105", "S106", "S311", "PLC0415", "PLR0917"]
 "src/mozard/cli/main.py" = ["PLR0917"]
 "src/mozard/api/app.py" = ["PLR0915"]
+"src/mozard/connectors/pgvector.py" = ["PLC0415"]
 "examples/**" = ["S105", "S106", "PLR0915"]
 
 [tool.mypy]

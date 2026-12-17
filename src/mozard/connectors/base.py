@@ -3,6 +3,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from enum import StrEnum
+from urllib.parse import urlsplit
 
 from mozard.core.errors import CapabilityNotSupportedError
 from mozard.core.http import HttpExchange
@@ -119,3 +120,6 @@ class VectorStoreInspector(ABC):
 
     @abstractmethod
     async def components(self) -> list[Component]: ...
+
+    async def plaintext_transport(self) -> bool:
+        return urlsplit(self.url).scheme == "http"
