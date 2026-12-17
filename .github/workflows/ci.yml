@@ -54,7 +54,7 @@ jobs:
         env:
           DEMO_ALICE_TOKEN: alice-token
           DEMO_BOB_TOKEN: bob-token
-      - uses: github/codeql-action/upload-sarif@v3
+      - uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: mozard-reports
           category: mozard

@@ -165,8 +165,7 @@ def write_reports(
     output_dir.mkdir(parents=True, exist_ok=True)
     written = []
     for report_format in formats:
-        suffix = "sarif.json" if report_format is ReportFormat.SARIF else report_format.value
-        path = output_dir / f"mozard-{report.audit.id}.{suffix}"
+        path = output_dir / f"mozard-{report.audit.id}.{report_format.value}"
         path.write_bytes(render(report, report_format, registry))
         written.append(path)
     return written

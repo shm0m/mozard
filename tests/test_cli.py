@@ -83,7 +83,7 @@ def test_scan_blackbox_with_reports_and_history(live_target: str, tmp_path: Path
     assert any(f["test_id"] == "MZ-PI-001" for f in summary["findings"])
     assert summary["new_findings"] is None
     assert all(Path(path).exists() for path in summary["reports"])
-    sarif = json.loads(Path(next(p for p in summary["reports"] if p.endswith(".sarif.json"))).read_text())
+    sarif = json.loads(Path(next(p for p in summary["reports"] if p.endswith(".sarif"))).read_text())
     assert sarif["runs"][0]["results"]
     second = json.loads(
         runner.invoke(app, ["scan", "--target", live_target, "--json", "--fail-on", "critical"]).output
