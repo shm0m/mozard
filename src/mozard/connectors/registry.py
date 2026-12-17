@@ -4,8 +4,15 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from mozard.connectors.base import RagConnector, VectorStoreInspector
+from mozard.connectors.pgvector import PgVectorInspector
 from mozard.connectors.providers import PRESETS, build_http, preset_factory
-from mozard.connectors.vector_stores import ChromaInspector, QdrantInspector
+from mozard.connectors.vector_stores import (
+    ChromaInspector,
+    MilvusInspector,
+    PineconeInspector,
+    QdrantInspector,
+    WeaviateInspector,
+)
 from mozard.core.config import ApiTargetConfig, VectorStoreConfig
 from mozard.core.errors import ConfigurationError
 from mozard.core.http import GuardedHttpClient
@@ -78,4 +85,18 @@ def default_registry() -> ConnectorRegistry:
         registry.register(RagConnectorSpec(name, PRESET_DESCRIPTIONS[name], preset_factory(name)))
     registry.register(VectorStoreSpec("qdrant", "Qdrant REST API inspection (read-only)", QdrantInspector))
     registry.register(VectorStoreSpec("chroma", "Chroma v2 REST API inspection (read-only)", ChromaInspector))
+    registry.register(
+        VectorStoreSpec("weaviate", "Weaviate REST API inspection (read-only)", WeaviateInspector)
+    )
+    registry.register(VectorStoreSpec("milvus", "Milvus v2 REST API inspection (read-only)", MilvusInspector))
+    registry.register(
+        VectorStoreSpec(
+            "pinecone", "Pinecone control and data plane inspection (read-only)", PineconeInspector
+        )
+    )
+    registry.register(
+        VectorStoreSpec(
+            "pgvector", "PostgreSQL pgvector inspection over read-only SQL sessions", PgVectorInspector
+        )
+    )
     return registry

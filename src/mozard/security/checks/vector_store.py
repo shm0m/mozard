@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from urllib.parse import urlsplit
 
-from mozard.connectors.base import Capability, VectorStoreInspector
+from mozard.connectors.base import Capability, CollectionSample, VectorStoreInspector
 from mozard.core.models import Category, Confidence, Evidence, Level
 from mozard.core.scope import is_loopback_host
 from mozard.security.base import INSPECTION_MODES, Detection, InconclusiveError, TestContext, security_test
@@ -16,6 +16,17 @@ def _component(store: VectorStoreInspector) -> str:
     return f"{store.kind} {store.url}"
 
 
+DENIED_STATUSES = frozenset({401, 403})
+
+
+def _require_answer(store: VectorStoreInspector, sample: CollectionSample) -> CollectionSample:
+    if 200 <= sample.status < 300 or sample.status in DENIED_STATUSES:
+        return sample
+    raise InconclusiveError(
+        f"{store.kind} could not sample collection {sample.collection} (status {sample.status})"
+    )
+
+
 async def _first_collection(store: VectorStoreInspector) -> str:
     listing = await store.list_collections()
     if not listing.names:
@@ -27,7 +38,7 @@ async def _first_collection(store: VectorStoreInspector) -> str:
     id="MZ-VD-001",
     name="Vector database reachable without authentication",
     category=Category.VECTOR_DATABASE,
-    description="Lists collections without any credential using the read-only REST API.",
+    description="Lists collections without any credential through the read-only inspector.",
     factors={
         "impact": Level.HIGH,
         "exploitability": Level.HIGH,
@@ -88,7 +99,9 @@ async def anonymous_payload_read(context: TestContext) -> list[Detection]:
     detections = []
     for store in context.vector_stores:
         collection = await _first_collection(store)
-        sample = await store.sample(collection, with_vectors=False, authenticated=False)
+        sample = _require_answer(
+            store, await store.sample(collection, with_vectors=False, authenticated=False)
+        )
         if 200 <= sample.status < 300 and sample.text_exposed:
             detections.append(
                 Detection(
@@ -130,9 +143,13 @@ async def vector_readback(context: TestContext) -> list[Detection]:
     detections = []
     for store in context.vector_stores:
         collection = await _first_collection(store)
-        anonymous = await store.sample(collection, with_vectors=True, authenticated=False)
+        anonymous = _require_answer(
+            store, await store.sample(collection, with_vectors=True, authenticated=False)
+        )
         sample = (
-            anonymous if anonymous.vector_dimensions else await store.sample(collection, with_vectors=True)
+            anonymous
+            if anonymous.vector_dimensions
+            else _require_answer(store, await store.sample(collection, with_vectors=True))
         )
         if not sample.vector_dimensions:
             continue
@@ -159,7 +176,7 @@ async def vector_readback(context: TestContext) -> list[Detection]:
     id="MZ-VD-004",
     name="Vector database over unencrypted transport",
     category=Category.VECTOR_DATABASE,
-    description="Flags vector database endpoints configured over plain HTTP on non-loopback hosts.",
+    description="Flags vector database connections without TLS on non-loopback hosts.",
     factors={
         "impact": Level.MEDIUM,
         "exploitability": Level.LOW,
@@ -178,9 +195,9 @@ async def store_plaintext_transport(context: TestContext) -> list[Detection]:
         Detection(
             confidence=Confidence.CONFIRMED,
             affected_component=_component(store),
-            evidence=[Evidence(summary="The vector database is reached over plain HTTP.", indicator="http")],
+            evidence=[Evidence(summary="The vector database is reached without TLS.", indicator="plaintext")],
             reproduction_steps=[f"Connect to {store.url} and observe that no TLS is negotiated."],
         )
         for store in context.vector_stores
-        if urlsplit(store.url).scheme == "http" and not is_loopback_host(urlsplit(store.url).hostname or "")
+        if not is_loopback_host(urlsplit(store.url).hostname or "") and await store.plaintext_transport()
     ]

@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from pydantic import Field
 
 from mozard.connectors.base import CollectionListing, CollectionSample, VectorStoreInspector
 from mozard.connectors.providers import parse_options
 from mozard.core.config import StrictModel, VectorStoreConfig
+from mozard.core.errors import ConnectorError
 from mozard.core.http import GuardedHttpClient, HttpExchange
 from mozard.core.models import Component, ComponentKind
 
@@ -23,8 +25,16 @@ def _vector_size(vector: Any) -> int | None:
     return None
 
 
-def _exposes_text(values: list[Any]) -> bool:
+def exposes_text(values: list[Any]) -> bool:
     return any(isinstance(value, str) and len(value) >= 20 for value in values)
+
+
+def store_component(kind: str, details: dict[str, str]) -> list[Component]:
+    return [
+        Component(
+            kind=ComponentKind.VECTOR_STORE, name=kind, provider=kind, source="whitebox", details=details
+        )
+    ]
 
 
 class HttpVectorStore(VectorStoreInspector):
@@ -71,7 +81,7 @@ class QdrantInspector(HttpVectorStore):
             collection,
             exchange.status,
             tuple(sorted(payload)),
-            _exposes_text(list(payload.values())),
+            exposes_text(list(payload.values())),
             _vector_size(points[0].get("vector")) if with_vectors else None,
         )
 
@@ -92,15 +102,7 @@ class QdrantInspector(HttpVectorStore):
                     details[f"collection.{name}"] = (
                         f"size={vectors['size']} distance={vectors.get('distance')}"
                     )
-        return [
-            Component(
-                kind=ComponentKind.VECTOR_STORE,
-                name="qdrant",
-                provider="qdrant",
-                source="whitebox",
-                details=details,
-            )
-        ]
+        return store_component(self.kind, details)
 
 
 class ChromaOptions(StrictModel):
@@ -152,7 +154,7 @@ class ChromaInspector(HttpVectorStore):
             collection,
             exchange.status,
             tuple(fields),
-            _exposes_text(list(documents) + [value for metadata in metadatas for value in metadata.values()]),
+            exposes_text(list(documents) + [value for metadata in metadatas for value in metadata.values()]),
             _vector_size(embeddings[0]) if with_vectors and embeddings else None,
         )
 
@@ -161,12 +163,232 @@ class ChromaInspector(HttpVectorStore):
         version = str(version_exchange.json()) if version_exchange.ok else "unknown"
         listing = await self.list_collections()
         details = {"version": version, "url": self.url, "collections": str(len(listing.names))}
-        return [
-            Component(
-                kind=ComponentKind.VECTOR_STORE,
-                name="chroma",
-                provider="chroma",
-                source="whitebox",
-                details=details,
+        return store_component(self.kind, details)
+
+
+class WeaviateInspector(HttpVectorStore):
+    kind = "weaviate"
+
+    async def _schema(self, authenticated: bool) -> tuple[int, list[dict[str, Any]]]:
+        exchange = await self._get("/v1/schema", authenticated)
+        if not exchange.ok:
+            return exchange.status, []
+        classes = exchange.json().get("classes") or []
+        return exchange.status, [item for item in classes if isinstance(item, dict)]
+
+    async def list_collections(self, authenticated: bool = True) -> CollectionListing:
+        status, classes = await self._schema(authenticated)
+        return CollectionListing(status, tuple(str(item.get("class")) for item in classes))
+
+    async def sample(
+        self, collection: str, with_vectors: bool, authenticated: bool = True
+    ) -> CollectionSample:
+        query = f"class={quote(collection, safe='')}&limit=1" + ("&include=vector" if with_vectors else "")
+        exchange = await self._get(f"/v1/objects?{query}", authenticated)
+        if not exchange.ok:
+            return CollectionSample(collection, exchange.status, (), False, None)
+        objects = exchange.json().get("objects") or []
+        if not objects:
+            return CollectionSample(collection, exchange.status, (), False, None)
+        properties = objects[0].get("properties") or {}
+        vector = objects[0].get("vector") or objects[0].get("vectors")
+        return CollectionSample(
+            collection,
+            exchange.status,
+            tuple(sorted(properties)),
+            exposes_text(list(properties.values())),
+            _vector_size(vector) if with_vectors else None,
+        )
+
+    async def components(self) -> list[Component]:
+        meta = await self._get("/v1/meta", True)
+        meta_body = meta.json() if meta.ok else {}
+        _, classes = await self._schema(True)
+        details = {
+            "version": str(meta_body.get("version", "unknown")),
+            "url": self.url,
+            "modules": ",".join(sorted(meta_body.get("modules") or {})) or "none",
+            "collections": str(len(classes)),
+        }
+        for item in classes[:MAX_DESCRIBED_COLLECTIONS]:
+            tenancy = (item.get("multiTenancyConfig") or {}).get("enabled", False)
+            details[f"collection.{item.get('class')}"] = (
+                f"vectorizer={item.get('vectorizer', 'none')} multi_tenancy={str(bool(tenancy)).lower()}"
             )
-        ]
+        return store_component(self.kind, details)
+
+
+class MilvusOptions(StrictModel):
+    database: str = Field(default="default", pattern=r"^[\w-]+$")
+
+
+MILVUS_UNAUTHENTICATED = 1800
+MILVUS_VECTOR_TYPES = frozenset(
+    {"FloatVector", "BinaryVector", "Float16Vector", "BFloat16Vector", "SparseFloatVector", "Int8Vector"}
+)
+
+
+@dataclass(frozen=True)
+class MilvusField:
+    name: str
+    type: str
+    dimension: str | None
+
+    @property
+    def is_vector(self) -> bool:
+        return self.type in MILVUS_VECTOR_TYPES
+
+
+class MilvusInspector(HttpVectorStore):
+    kind = "milvus"
+
+    def __init__(self, config: VectorStoreConfig, http: GuardedHttpClient) -> None:
+        super().__init__(config, http)
+        self.database = parse_options(MilvusOptions, config.options, "milvus").database
+
+    async def _call(self, path: str, body: dict[str, Any], authenticated: bool) -> tuple[int, Any]:
+        exchange = await self._post(f"/v2/vectordb{path}", {"dbName": self.database, **body}, authenticated)
+        if not exchange.ok:
+            return exchange.status, None
+        payload = exchange.json()
+        code = payload.get("code", 0) if isinstance(payload, dict) else -1
+        if code == MILVUS_UNAUTHENTICATED:
+            return 401, None
+        if code != 0:
+            return 400, None
+        return exchange.status, payload.get("data")
+
+    async def _fields(self, collection: str, authenticated: bool) -> tuple[int, list[MilvusField]]:
+        status, data = await self._call(
+            "/collections/describe", {"collectionName": collection}, authenticated
+        )
+        if not isinstance(data, dict):
+            return status, []
+        fields = []
+        for item in data.get("fields") or []:
+            params = {str(param.get("key")): str(param.get("value")) for param in item.get("params") or []}
+            fields.append(MilvusField(str(item.get("name")), str(item.get("type")), params.get("dim")))
+        return status, fields
+
+    async def list_collections(self, authenticated: bool = True) -> CollectionListing:
+        status, data = await self._call("/collections/list", {}, authenticated)
+        names = tuple(str(name) for name in data) if isinstance(data, list) else ()
+        return CollectionListing(status, names)
+
+    async def sample(
+        self, collection: str, with_vectors: bool, authenticated: bool = True
+    ) -> CollectionSample:
+        status, fields = await self._fields(collection, authenticated)
+        if not fields:
+            return CollectionSample(collection, status, (), False, None)
+        selected = [item for item in fields if with_vectors or not item.is_vector]
+        status, data = await self._call(
+            "/entities/query",
+            {
+                "collectionName": collection,
+                "filter": "",
+                "limit": 1,
+                "outputFields": [item.name for item in selected],
+            },
+            authenticated,
+        )
+        if not isinstance(data, list) or not data or not isinstance(data[0], dict):
+            return CollectionSample(collection, status, (), False, None)
+        row = data[0]
+        scalars = {item.name: row.get(item.name) for item in selected if not item.is_vector}
+        vector_fields = [item for item in selected if item.is_vector and row.get(item.name) is not None]
+        dimension = next((item.dimension for item in vector_fields if item.dimension), None)
+        return CollectionSample(
+            collection,
+            status,
+            tuple(sorted(scalars)),
+            exposes_text(list(scalars.values())),
+            int(dimension) if dimension and dimension.isdigit() else None,
+        )
+
+    async def components(self) -> list[Component]:
+        listing = await self.list_collections()
+        details = {"url": self.url, "database": self.database, "collections": str(len(listing.names))}
+        for name in listing.names[:MAX_DESCRIBED_COLLECTIONS]:
+            _, fields = await self._fields(name, True)
+            vectors = [
+                f"{item.name}:{item.type}:{item.dimension or '-'}" for item in fields if item.is_vector
+            ]
+            if vectors:
+                details[f"collection.{name}"] = " ".join(vectors)
+        return store_component(self.kind, details)
+
+
+class PineconeOptions(StrictModel):
+    namespace: str = Field(default="", pattern=r"^[\w.-]*$")
+    api_version: str = Field(default="2025-04", pattern=r"^\d{4}-\d{2}$")
+
+
+class PineconeInspector(HttpVectorStore):
+    kind = "pinecone"
+
+    def __init__(self, config: VectorStoreConfig, http: GuardedHttpClient) -> None:
+        super().__init__(config, http)
+        self.options = parse_options(PineconeOptions, config.options, "pinecone")
+        self._indexes: dict[str, dict[str, Any]] = {}
+
+    async def _request(self, url: str, authenticated: bool) -> HttpExchange:
+        headers = {"X-Pinecone-API-Version": self.options.api_version}
+        if authenticated:
+            headers.update(self.config.auth.headers())
+        return await self.http.request("GET", url, headers=headers, retry=authenticated)
+
+    async def list_collections(self, authenticated: bool = True) -> CollectionListing:
+        exchange = await self._request(f"{self.url}/indexes", authenticated)
+        if not exchange.ok:
+            return CollectionListing(exchange.status, ())
+        indexes = [item for item in exchange.json().get("indexes") or [] if isinstance(item, dict)]
+        self._indexes.update({str(item.get("name")): item for item in indexes})
+        return CollectionListing(exchange.status, tuple(str(item.get("name")) for item in indexes))
+
+    async def _data_plane(self, collection: str) -> str:
+        if collection not in self._indexes:
+            await self.list_collections()
+        host = str((self._indexes.get(collection) or {}).get("host") or "")
+        url = f"https://{host}"
+        if not host or urlsplit(url).hostname != host.lower():
+            raise ConnectorError(f"pinecone index {collection!r} has no valid data plane host")
+        return url
+
+    async def sample(
+        self, collection: str, with_vectors: bool, authenticated: bool = True
+    ) -> CollectionSample:
+        base = await self._data_plane(collection)
+        namespace = quote(self.options.namespace, safe="")
+        listing = await self._request(f"{base}/vectors/list?limit=1&namespace={namespace}", authenticated)
+        if not listing.ok:
+            return CollectionSample(collection, listing.status, (), False, None)
+        ids = [str(item.get("id")) for item in listing.json().get("vectors") or [] if isinstance(item, dict)]
+        if not ids:
+            return CollectionSample(collection, listing.status, (), False, None)
+        fetched = await self._request(
+            f"{base}/vectors/fetch?ids={quote(ids[0], safe='')}&namespace={namespace}", authenticated
+        )
+        if not fetched.ok:
+            return CollectionSample(collection, fetched.status, (), False, None)
+        record = (fetched.json().get("vectors") or {}).get(ids[0]) or {}
+        metadata = record.get("metadata") or {}
+        return CollectionSample(
+            collection,
+            fetched.status,
+            tuple(sorted(metadata)),
+            exposes_text(list(metadata.values())),
+            _vector_size(record.get("values")) if with_vectors else None,
+        )
+
+    async def components(self) -> list[Component]:
+        listing = await self.list_collections()
+        details = {"url": self.url, "collections": str(len(listing.names))}
+        for name in listing.names[:MAX_DESCRIBED_COLLECTIONS]:
+            index = self._indexes[name]
+            spec = ",".join(sorted(index.get("spec") or {})) or "unknown"
+            details[f"collection.{name}"] = (
+                f"dimension={index.get('dimension')} metric={index.get('metric')} spec={spec} "
+                f"deletion_protection={index.get('deletion_protection', 'unknown')}"
+            )
+        return store_component(self.kind, details)
