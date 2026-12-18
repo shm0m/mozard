@@ -247,6 +247,14 @@ def milvus_handler(request: httpx.Request) -> httpx.Response:
     path = request.url.path
     if path == "/v2/vectordb/collections/list":
         return httpx.Response(200, json={"code": 0, "data": ["kb"]})
+    if path == "/v2/vectordb/collections/describe" and body["collectionName"] == "quick":
+        quick_fields = [
+            {"name": "id", "type": "Int64", "primaryKey": True},
+            {"name": "vector", "type": "FloatVector", "params": [{"key": "dim", "value": "4"}]},
+        ]
+        return httpx.Response(
+            200, json={"code": 0, "data": {"fields": quick_fields, "enableDynamicField": True}}
+        )
     if path == "/v2/vectordb/collections/describe":
         fields = [
             {"name": "id", "type": "Int64", "primaryKey": True, "params": []},
@@ -254,6 +262,11 @@ def milvus_handler(request: httpx.Request) -> httpx.Response:
             {"name": "embedding", "type": "FloatVector", "params": [{"key": "dim", "value": "16"}]},
         ]
         return httpx.Response(200, json={"code": 0, "data": {"collectionName": "kb", "fields": fields}})
+    if path == "/v2/vectordb/entities/query" and body["collectionName"] == "quick":
+        assert body["outputFields"] == ["id", "$meta"]
+        return httpx.Response(
+            200, json={"code": 0, "data": [{"id": 1, "text": "Synthetic dynamic field memo"}]}
+        )
     if path == "/v2/vectordb/entities/query":
         if body["collectionName"] == "unloaded":
             return httpx.Response(200, json={"code": 101, "message": "collection not loaded"})
@@ -279,8 +292,12 @@ async def test_milvus_inspector_maps_error_codes(monkeypatch: pytest.MonkeyPatch
     assert (without_vectors.payload_fields, without_vectors.text_exposed) == (("id", "text"), True)
     assert without_vectors.vector_dimensions is None
     assert (await store.sample("kb", with_vectors=True)).vector_dimensions == 16
+    dynamic = await store.sample("quick", with_vectors=False)
+    assert (dynamic.payload_fields, dynamic.text_exposed) == (("id", "text"), True)
     assert (await store.sample("unloaded", with_vectors=False)).status == 400
-    assert (await store.components())[0].details["collection.kb"] == "embedding:FloatVector:16"
+    assert (await store.components())[0].details[
+        "collection.kb"
+    ] == "embedding:FloatVector:16 dynamic_fields=false"
     await http.aclose()
 
 
