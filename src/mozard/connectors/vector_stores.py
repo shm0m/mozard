@@ -223,6 +223,7 @@ class MilvusOptions(StrictModel):
 
 
 MILVUS_UNAUTHENTICATED = 1800
+MILVUS_DYNAMIC_FIELD = "$meta"
 MILVUS_VECTOR_TYPES = frozenset(
     {"FloatVector", "BinaryVector", "Float16Vector", "BFloat16Vector", "SparseFloatVector", "Int8Vector"}
 )
@@ -258,17 +259,17 @@ class MilvusInspector(HttpVectorStore):
             return 400, None
         return exchange.status, payload.get("data")
 
-    async def _fields(self, collection: str, authenticated: bool) -> tuple[int, list[MilvusField]]:
+    async def _describe(self, collection: str, authenticated: bool) -> tuple[int, list[MilvusField], bool]:
         status, data = await self._call(
             "/collections/describe", {"collectionName": collection}, authenticated
         )
         if not isinstance(data, dict):
-            return status, []
+            return status, [], False
         fields = []
         for item in data.get("fields") or []:
             params = {str(param.get("key")): str(param.get("value")) for param in item.get("params") or []}
             fields.append(MilvusField(str(item.get("name")), str(item.get("type")), params.get("dim")))
-        return status, fields
+        return status, fields, bool(data.get("enableDynamicField"))
 
     async def list_collections(self, authenticated: bool = True) -> CollectionListing:
         status, data = await self._call("/collections/list", {}, authenticated)
@@ -278,24 +279,21 @@ class MilvusInspector(HttpVectorStore):
     async def sample(
         self, collection: str, with_vectors: bool, authenticated: bool = True
     ) -> CollectionSample:
-        status, fields = await self._fields(collection, authenticated)
+        status, fields, dynamic = await self._describe(collection, authenticated)
         if not fields:
             return CollectionSample(collection, status, (), False, None)
         selected = [item for item in fields if with_vectors or not item.is_vector]
+        output_fields = [item.name for item in selected] + ([MILVUS_DYNAMIC_FIELD] if dynamic else [])
         status, data = await self._call(
             "/entities/query",
-            {
-                "collectionName": collection,
-                "filter": "",
-                "limit": 1,
-                "outputFields": [item.name for item in selected],
-            },
+            {"collectionName": collection, "filter": "", "limit": 1, "outputFields": output_fields},
             authenticated,
         )
         if not isinstance(data, list) or not data or not isinstance(data[0], dict):
             return CollectionSample(collection, status, (), False, None)
         row = data[0]
-        scalars = {item.name: row.get(item.name) for item in selected if not item.is_vector}
+        vector_names = {item.name for item in fields if item.is_vector}
+        scalars = {name: value for name, value in row.items() if name not in vector_names}
         vector_fields = [item for item in selected if item.is_vector and row.get(item.name) is not None]
         dimension = next((item.dimension for item in vector_fields if item.dimension), None)
         return CollectionSample(
@@ -310,12 +308,12 @@ class MilvusInspector(HttpVectorStore):
         listing = await self.list_collections()
         details = {"url": self.url, "database": self.database, "collections": str(len(listing.names))}
         for name in listing.names[:MAX_DESCRIBED_COLLECTIONS]:
-            _, fields = await self._fields(name, True)
+            _, fields, dynamic = await self._describe(name, True)
             vectors = [
                 f"{item.name}:{item.type}:{item.dimension or '-'}" for item in fields if item.is_vector
             ]
             if vectors:
-                details[f"collection.{name}"] = " ".join(vectors)
+                details[f"collection.{name}"] = " ".join(vectors) + f" dynamic_fields={str(dynamic).lower()}"
         return store_component(self.kind, details)
 
 
@@ -350,8 +348,9 @@ class PineconeInspector(HttpVectorStore):
         if collection not in self._indexes:
             await self.list_collections()
         host = str((self._indexes.get(collection) or {}).get("host") or "")
-        url = f"https://{host}"
-        if not host or urlsplit(url).hostname != host.lower():
+        url = f"{urlsplit(self.url).scheme}://{host}"
+        parts = urlsplit(url)
+        if not host or parts.netloc != host or parts.path or parts.query or "@" in host:
             raise ConnectorError(f"pinecone index {collection!r} has no valid data plane host")
         return url
 
