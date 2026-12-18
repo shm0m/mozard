@@ -10,3 +10,4 @@ mozard-reports/
 dist/
 build/
 mozard.toml
+.coverage
