@@ -47,6 +47,8 @@ class AuditService:
         ]
         if unauthorized:
             raise ScopeViolationError(f"hosts outside the server allowlist: {', '.join(unauthorized)}")
+        if config.scope.proxy is not None:
+            raise ScopeViolationError("an outbound proxy cannot be set through the API")
         if config.scope.allow_private_networks and not self.settings.allow_private_networks:
             raise ScopeViolationError("private network targets are disabled on this server")
         for auth in self._auth_configs(config):

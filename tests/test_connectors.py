@@ -7,7 +7,7 @@ from typing import Any
 import httpx
 import pytest
 
-from mozard.connectors.base import Capability, SyntheticDocument
+from mozard.connectors.base import Capability, HttpProbeable, SyntheticDocument
 from mozard.connectors.http_api import extract_path, render_template
 from mozard.connectors.python_sdk import PythonSdkConnector, normalize_reply
 from mozard.connectors.registry import default_registry
@@ -17,6 +17,7 @@ from mozard.core.errors import ConfigurationError, ConnectorError, ScopeViolatio
 from mozard.core.http import GuardedHttpClient
 from mozard.core.models import ComponentKind, TestOutcome
 from mozard.core.scope import ScopeGuard
+from mozard.discovery.blackbox import discover_http_surface
 from mozard.discovery.whitebox import inspect_object_graph
 from mozard.security.registry import default_test_registry
 
@@ -471,3 +472,52 @@ async def test_unavailable_samples_are_inconclusive_not_safe() -> None:
         "MZ-VD-002": TestOutcome.SKIPPED,
         "MZ-VD-003": TestOutcome.SKIPPED,
     }
+
+
+def test_whitebox_inspection_detects_filters_and_access_control() -> None:
+    class MetadataFilters:
+        __module__ = "llama_index.core.vector_stores.types"
+
+        def __init__(self) -> None:
+            self.condition = "and"
+
+    class TenantAccessControl:
+        def __init__(self) -> None:
+            self.policy = "tenant"
+
+    class VectorIndexRetriever:
+        __module__ = "llama_index.core.indices.vector_store.retrievers.retriever"
+
+        def __init__(self) -> None:
+            self.filters = MetadataFilters()
+            self.similarity_top_k = 4
+
+    class Pipeline:
+        def __init__(self) -> None:
+            self.retriever = VectorIndexRetriever()
+            self.guard = TenantAccessControl()
+
+    kinds = {component.kind: component for component in inspect_object_graph(Pipeline())}
+    assert kinds[ComponentKind.RETRIEVER].details["metadata_filter"] == "present"
+    assert "llamaindex" in kinds[ComponentKind.FRAMEWORK].provider.split(",")
+    assert ComponentKind.METADATA_FILTER in kinds
+    assert ComponentKind.ACCESS_CONTROL in kinds
+
+
+@pytest.mark.anyio
+async def test_blackbox_discovery_records_probe_failures() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/query":
+            return httpx.Response(200, headers={"server": "uvicorn"}, json={"answer": "ok"})
+        if request.url.path == "/openapi.json":
+            raise httpx.ConnectError("reset")
+        return httpx.Response(404)
+
+    http = client(handler)
+    connector = default_registry().create_rag(ApiTargetConfig(connector="http", url=f"{BASE}/query"), http)
+    assert isinstance(connector, HttpProbeable)
+    details = (await discover_http_surface(connector, http))[0].details
+    assert details["server"] == "uvicorn"
+    assert "/openapi.json" in details["schema_probe_errors"]
+    assert "public_schema" not in details
+    await http.aclose()

@@ -118,6 +118,9 @@ def test_ssrf_and_unsafe_requests_are_rejected(api: TestClient) -> None:
     response = api.post("/api/v1/audits", json=outside, headers=headers())
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "scope_violation"
+    proxied = audit_request(scope={"allowed_hosts": ["127.0.0.1"], "proxy": "http://127.0.0.1:3128"})
+    rejected = api.post("/api/v1/audits", json=proxied, headers=headers())
+    assert rejected.status_code == 422 and "proxy" in rejected.json()["error"]["message"]
     private = audit_request(scope={"allowed_hosts": ["127.0.0.1"], "allow_private_networks": True})
     assert api.post("/api/v1/audits", json=private, headers=headers()).status_code == 422
     sdk = audit_request(target={"sdk": {"query": "os:system"}}, audit={"mode": "whitebox"})

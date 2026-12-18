@@ -3,14 +3,21 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
+import httpcore
 import httpx
 
 from mozard import __version__
 from mozard.core.config import LimitsConfig
-from mozard.core.errors import BudgetExhaustedError, ConnectorError, ResponseTooLargeError
+from mozard.core.errors import (
+    BudgetExhaustedError,
+    ConnectorError,
+    ResponseTooLargeError,
+    ScopeViolationError,
+)
 from mozard.core.logging import log_event
 from mozard.core.scope import ScopeGuard
 
@@ -42,23 +49,80 @@ class HttpExchange:
         return 200 <= self.status < 300
 
 
+class PinnedNetworkBackend(httpcore.AsyncNetworkBackend):
+    def __init__(self, guard: ScopeGuard) -> None:
+        self.guard = guard
+        self.backend = httpcore.AnyIOBackend()
+
+    async def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Iterable[httpcore.SOCKET_OPTION] | None = None,
+    ) -> httpcore.AsyncNetworkStream:
+        addresses = self.guard.verified_addresses(host, port)
+        for address in addresses[:-1]:
+            try:
+                return await self.backend.connect_tcp(
+                    str(address), port, timeout, local_address, socket_options
+                )
+            except httpcore.ConnectError:
+                continue
+        return await self.backend.connect_tcp(
+            str(addresses[-1]), port, timeout, local_address, socket_options
+        )
+
+    async def connect_unix_socket(
+        self,
+        path: str,
+        timeout: float | None = None,
+        socket_options: Iterable[httpcore.SOCKET_OPTION] | None = None,
+    ) -> httpcore.AsyncNetworkStream:
+        raise ScopeViolationError("unix sockets are outside the authorized scope")
+
+    async def sleep(self, seconds: float) -> None:
+        await self.backend.sleep(seconds)
+
+
+class PinnedTransport(httpx.AsyncHTTPTransport):
+    def __init__(self, guard: ScopeGuard, limits: httpx.Limits) -> None:
+        super().__init__(limits=limits)
+        self._pool = httpcore.AsyncConnectionPool(
+            ssl_context=httpx.create_ssl_context(),
+            max_connections=limits.max_connections,
+            max_keepalive_connections=limits.max_keepalive_connections,
+            keepalive_expiry=limits.keepalive_expiry,
+            network_backend=PinnedNetworkBackend(guard),
+        )
+
+
 class GuardedHttpClient:
     def __init__(
         self,
         guard: ScopeGuard,
         limits: LimitsConfig,
         transport: httpx.AsyncBaseTransport | None = None,
+        proxy: str | None = None,
     ) -> None:
         self.guard = guard
         self.limits = limits
         self.requests_sent = 0
+        pool_limits = httpx.Limits(
+            max_connections=limits.concurrency * 2, max_keepalive_connections=limits.concurrency
+        )
+        if transport is None:
+            transport = (
+                httpx.AsyncHTTPTransport(proxy=proxy, limits=pool_limits)
+                if proxy
+                else PinnedTransport(guard, pool_limits)
+            )
         self._client = httpx.AsyncClient(
             timeout=httpx.Timeout(limits.timeout_seconds),
             follow_redirects=False,
             transport=transport,
-            limits=httpx.Limits(
-                max_connections=limits.concurrency * 2, max_keepalive_connections=limits.concurrency
-            ),
+            trust_env=False,
             headers={"User-Agent": f"mozard/{__version__}"},
         )
         self._semaphore = asyncio.Semaphore(limits.concurrency)

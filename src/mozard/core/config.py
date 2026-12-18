@@ -19,8 +19,6 @@ from mozard.core.errors import ConfigurationError
 from mozard.core.logging import redactor
 from mozard.core.models import AuditMode, Level, Profile, Severity
 
-ENV_PREFIX = "MOZARD_"
-
 
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -102,6 +100,7 @@ class ScopeConfig(StrictModel):
     allowed_hosts: list[str] = Field(default_factory=list)
     allow_private_networks: bool = False
     allow_ingestion: bool = False
+    proxy: str | None = Field(default=None, pattern=r"^https?://[A-Za-z0-9.-]+(:\d{1,5})?/?$")
 
 
 class LimitsConfig(StrictModel):

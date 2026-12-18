@@ -137,7 +137,7 @@ class AuditEngine:
         guard = ScopeGuard.from_hosts(
             self.config.scope.allowed_hosts, self.config.scope.allow_private_networks
         )
-        http = GuardedHttpClient(guard, self.config.limits, self.transport)
+        http = GuardedHttpClient(guard, self.config.limits, self.transport, self.config.scope.proxy)
         target = Target()
         try:
             target = self._build_target(http)
