@@ -42,6 +42,11 @@ PROVIDERS = (
     "postgres",
 )
 KIND_RULES: tuple[tuple[ComponentKind, re.Pattern[str]], ...] = (
+    (ComponentKind.ACCESS_CONTROL, re.compile(r"AccessControl|Permission|Authoriz|Acl$|RBAC|TenantGuard")),
+    (
+        ComponentKind.METADATA_FILTER,
+        re.compile(r"MetadataFilters?$|ExactMatchFilter|^FieldCondition$|^Filter$"),
+    ),
     (ComponentKind.RERANKER, re.compile(r"Rerank|CrossEncoder", re.IGNORECASE)),
     (ComponentKind.RETRIEVER, re.compile(r"Retriever")),
     (ComponentKind.PROMPT_TEMPLATE, re.compile(r"Prompt(Template|Builder)")),

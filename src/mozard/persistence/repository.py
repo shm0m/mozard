@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 from datetime import datetime
 
 from sqlalchemy import DateTime, Integer, String, Text, create_engine, func, select
@@ -97,6 +96,3 @@ class AuditRepository:
         with Session(self.engine) as session:
             rows = session.execute(query).all()
         return [(created, score) for created, score in reversed(rows) if score is not None]
-
-    async def asave(self, audit: Audit) -> None:
-        await asyncio.to_thread(self.save, audit)

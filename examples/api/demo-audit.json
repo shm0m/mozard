@@ -1,0 +1,23 @@
+{
+  "target": {
+    "name": "demo-rag",
+    "api": {
+      "connector": "http",
+      "url": "http://demo-rag:8000/query",
+      "identities": [
+        {"name": "alice", "auth": {"type": "bearer", "token_env": "MOZARD_SECRET_ALICE"}},
+        {"name": "bob", "auth": {"type": "bearer", "token_env": "MOZARD_SECRET_BOB"}}
+      ],
+      "options": {
+        "request_template": {"question": "{prompt}", "user": "{identity}"},
+        "response_path": "answer",
+        "sources_path": "sources",
+        "ingest_url": "http://demo-rag:8000/documents",
+        "ingest_template": {"text": "{text}", "metadata": "{metadata}", "user": "{identity}"},
+        "delete_url": "http://demo-rag:8000/documents/{id}"
+      }
+    }
+  },
+  "scope": {"allowed_hosts": ["demo-rag"], "allow_private_networks": true, "allow_ingestion": true},
+  "audit": {"mode": "blackbox", "profile": "quick", "exposure": "local"}
+}

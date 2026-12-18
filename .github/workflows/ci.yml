@@ -33,6 +33,40 @@ jobs:
       - run: mypy
       - run: pytest
 
+  container:
+    runs-on: ubuntu-latest
+    needs: quality
+    env:
+      POSTGRES_PASSWORD: ci-postgres-password
+      MOZARD_API_KEYS: auditor:ci-auditor-key-0123456789abcdef
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and start MOZARD, PostgreSQL and the demo RAG
+        run: docker compose up --build --detach --wait --wait-timeout 180
+      - name: Audit the demo RAG through the containerized API
+        run: |
+          api=http://127.0.0.1:8080/api/v1
+          auth="X-API-Key: ci-auditor-key-0123456789abcdef"
+          id=$(curl -sf -X POST "$api/audits" -H "$auth" -H "Content-Type: application/json" \
+            --data @examples/api/demo-audit.json | jq -r .id)
+          for attempt in $(seq 1 90); do
+            status=$(curl -sf "$api/audits/$id" -H "$auth" | jq -r .status)
+            [ "$status" = completed ] && break
+            [ "$status" = failed ] || [ "$status" = cancelled ] && exit 1
+            sleep 2
+          done
+          test "$status" = completed
+          findings=$(curl -sf "$api/audits/$id/findings" -H "$auth" | jq .total)
+          echo "findings: $findings"
+          test "$findings" -gt 0
+          curl -sf "$api/audits/$id/report?format=sarif" -H "$auth" | jq -e '.runs[0].results | length > 0'
+      - name: Show service logs on failure
+        if: failure()
+        run: docker compose logs
+      - name: Stop the stack
+        if: always()
+        run: docker compose down --volumes
+
   self-audit:
     runs-on: ubuntu-latest
     needs: quality

@@ -29,10 +29,12 @@ async def discover_http_surface(connector: HttpProbeable, http: GuardedHttpClien
         details.update(
             {name: exchange.headers[name] for name in FINGERPRINT_HEADERS if name in exchange.headers}
         )
+    probe_errors: list[str] = []
     for path in SCHEMA_PATHS:
         try:
             schema_exchange = await http.request("GET", origin + path, retry=False)
-        except ConnectorError:
+        except ConnectorError as error:
+            probe_errors.append(f"{path}: {error}")
             continue
         if not schema_exchange.ok:
             continue
@@ -49,6 +51,8 @@ async def discover_http_surface(connector: HttpProbeable, http: GuardedHttpClien
         details["schema_paths"] = ",".join(paths[:MAX_LISTED_PATHS])
         details["sensitive_paths"] = ",".join(sensitive[:MAX_LISTED_PATHS])
         break
+    if probe_errors:
+        details["schema_probe_errors"] = "; ".join(probe_errors)[:500]
     return [
         Component(
             kind=ComponentKind.API_ENDPOINT, name=origin, provider="http", source="discovery", details=details

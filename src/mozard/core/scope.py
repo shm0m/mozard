@@ -119,6 +119,12 @@ class ScopeGuard:
         self._verified[host, port] = addresses
         return addresses
 
+    def verified_addresses(self, host: str, port: int) -> tuple[IpAddress, ...]:
+        addresses = self._verified.get((host.rstrip(".").lower(), port))
+        if not addresses:
+            raise ScopeViolationError(f"connection to unverified destination {host}:{port} refused")
+        return addresses
+
     def _check_address(self, host: str, address: IpAddress) -> None:
         if any(address in network for network in ALWAYS_BLOCKED):
             raise ScopeViolationError(

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from mozard.core.config import AuthConfig, load_config, parse_config
+from mozard.core.config import AuthConfig, ScopeConfig, load_config, parse_config
 from mozard.core.errors import ConfigurationError
 from mozard.core.logging import redactor
 from mozard.core.models import AuditMode, Profile
@@ -73,3 +73,15 @@ def test_auth_requires_secret_source() -> None:
 def test_network_targets_require_allowlist() -> None:
     with pytest.raises(ConfigurationError, match="allowed_hosts is empty"):
         parse_config({"target": {"api": {"url": "http://127.0.0.1/q"}}})
+
+
+def test_proxy_must_be_a_plain_http_url() -> None:
+    assert ScopeConfig(proxy="http://proxy.corp.example:3128").proxy == "http://proxy.corp.example:3128"
+    for invalid in ("http://user:secret@proxy:3128", "socks5://proxy:1080", "http://proxy:3128/path"):
+        with pytest.raises(ValueError, match="proxy"):
+            ScopeConfig(proxy=invalid)
+
+
+def test_password_auth_is_not_sent_as_http_header() -> None:
+    with pytest.raises(ConfigurationError, match="database"):
+        AuthConfig(type="password", token="db-secret").headers()

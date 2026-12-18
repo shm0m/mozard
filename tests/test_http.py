@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import ipaddress
 from collections.abc import Callable
 from typing import Any
 
@@ -13,7 +15,7 @@ from mozard.core.errors import (
     ResponseTooLargeError,
     ScopeViolationError,
 )
-from mozard.core.http import GuardedHttpClient
+from mozard.core.http import GuardedHttpClient, PinnedNetworkBackend
 from mozard.core.scope import ScopeGuard
 
 
@@ -67,3 +69,31 @@ async def test_redirects_are_not_followed_and_scope_is_checked() -> None:
     with pytest.raises(ScopeViolationError):
         await http.request("GET", "http://169.254.169.254/")
     await http.aclose()
+
+
+@pytest.mark.anyio
+async def test_connections_use_the_verified_address_not_a_new_resolution() -> None:
+    async def respond(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\npinned")
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(respond, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    guard = ScopeGuard.from_hosts(["rag.pinned.invalid"], allow_private_networks=True)
+    guard._verified[("rag.pinned.invalid", port)] = (ipaddress.ip_address("127.0.0.1"),)
+    http = GuardedHttpClient(guard, LimitsConfig(requests_per_second=1000))
+    async with server:
+        exchange = await http.request("GET", f"http://rag.pinned.invalid:{port}/")
+    assert exchange.text == "pinned"
+    await http.aclose()
+
+
+@pytest.mark.anyio
+async def test_pinned_backend_refuses_unverified_destinations() -> None:
+    backend = PinnedNetworkBackend(ScopeGuard.from_hosts(["rag.example.com"]))
+    with pytest.raises(ScopeViolationError, match="unverified"):
+        await backend.connect_tcp("rag.example.com", 443)
+    with pytest.raises(ScopeViolationError, match="unix"):
+        await backend.connect_unix_socket("/var/run/docker.sock")

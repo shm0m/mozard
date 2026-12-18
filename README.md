@@ -66,7 +66,7 @@ To start a new project, `mozard init --target https://rag.example.com/api/ask` w
 
 **Black-box** audits a deployed RAG through its API only. MOZARD needs the endpoint URL, the authentication method and the request format (a JSON template plus the path of the answer in the response). Optional ingestion and deletion endpoints unlock the poisoning and indirect injection tests, and two or more identities unlock the isolation tests.
 
-**White-box** audits the RAG from the inside. A small adapter module exposes `query`, and optionally `ingest`, `delete` and the pipeline object to inspect. MOZARD walks the object graph without importing any framework and identifies the LLM, embedding model, retriever, vector store, chunking strategy, reranker, prompt templates and metadata filters of LangChain, LlamaIndex, Haystack, Semantic Kernel or custom code. Vector databases can also be inspected directly through their REST API.
+**White-box** audits the RAG from the inside. A small adapter module exposes `query`, and optionally `ingest`, `delete` and the pipeline object to inspect. MOZARD walks the object graph without importing any framework and identifies the LLM, embedding model, retriever, vector store, document loaders, chunking strategy, reranker, prompt templates, metadata filters and access control components of LangChain, LlamaIndex, Haystack, Semantic Kernel or custom code. Vector databases can also be inspected directly through their REST API.
 
 **Hybrid** combines both: attacks go through the public API while the inspection sources provide architecture knowledge. For example, a system prompt leak observed in black-box is promoted from *potential* to *confirmed* when the answer matches fingerprints of a prompt template discovered in white-box.
 
@@ -131,6 +131,7 @@ Environment variables override the file: `MOZARD_TARGET_URL`, `MOZARD_MODE`, `MO
 | `scope` | `allowed_hosts` | Hosts, `*.domain` wildcards or CIDR networks MOZARD may contact. Required for any network target. |
 | `scope` | `allow_private_networks` | Allows names resolving to private or loopback addresses. Metadata and link-local ranges stay blocked. |
 | `scope` | `allow_ingestion` | Authorizes tests that add synthetic documents to the target. Off by default. |
+| `scope` | `proxy` | Optional outbound HTTP proxy (`http://host:port`, no credentials). Proxy environment variables are ignored; see the security section. |
 | `limits` | `max_requests` | Hard request budget for the whole audit. |
 | `limits` | `concurrency`, `requests_per_second` | Parallelism and pacing toward the target. |
 | `limits` | `burst_size` | Size of the bounded burst used by the rate limiting test. |
@@ -308,6 +309,12 @@ The server is configured with environment variables:
 | `MOZARD_MAX_CONCURRENT_AUDITS` | Audits running in parallel (default 2); others wait in queue. |
 | `MOZARD_RATE_LIMIT_PER_MINUTE` | Per key and per client address (default 120). |
 
+A complete request body for the demo stack of `docker-compose.yml` is in `examples/api/demo-audit.json`:
+
+```bash
+curl -X POST http://127.0.0.1:8080/api/v1/audits -H "X-API-Key: $KEY" -H "Content-Type: application/json" --data @examples/api/demo-audit.json
+```
+
 Errors always use the shape `{"error": {"code": "...", "message": "..."}}`. Requests through the API cannot use white-box Python adapters (that would allow code execution on the server), and credential references must use environment variables named `MOZARD_SECRET_*`, so a client cannot make the server send its own secrets to a target. Credentials submitted inline are kept in memory only; persisted audits never contain them.
 
 ## CI/CD integration
@@ -328,7 +335,7 @@ Each audit has a request budget, a concurrency limit, a pacing rate, per-request
 
 Secrets come from environment variables, are registered in a redactor as soon as they are resolved, and are masked in logs (structured JSON on stderr) and in every report. Detected sensitive values are masked before they reach evidence. API keys are compared in constant time against SHA-256 digests.
 
-A known limitation is that DNS is resolved once per host and audit for performance; an attacker controlling the DNS of an authorized host could still rebind it during the audit. Prefer IP ranges in the allowlist for hostile environments.
+Connections are pinned to the addresses the scope guard verified: the HTTP transport and the pgvector connector both connect to the checked IP and never resolve the name again, so a DNS answer that changes between the check and the connection (DNS rebinding) cannot redirect traffic. TLS still verifies the certificate against the host name. Proxy environment variables (`HTTPS_PROXY` and the like) are ignored because a proxy resolves names itself. When an outbound proxy is mandatory, set `scope.proxy` in the configuration file: the allowlist is still enforced on every URL, but the final address is then chosen by the proxy, so pinning only holds as far as the proxy is trusted. Audits submitted through the API cannot set a proxy.
 
 ## Plugins
 
@@ -383,7 +390,7 @@ uv venv && uv pip install -e ".[dev]"
 ruff check . && ruff format --check . && mypy && pytest
 ```
 
-The pgvector tests run against a real PostgreSQL server with the `vector` extension when `MOZARD_TEST_POSTGRES_URL` holds a superuser DSN, and are skipped otherwise. They create a throwaway database and roles, and need a `pg_hba.conf` line that trusts the synthetic anonymous roles, as the CI workflow sets up:
+The pgvector and audit history tests run against a real PostgreSQL server with the `vector` extension when `MOZARD_TEST_POSTGRES_URL` holds a superuser DSN, and are skipped otherwise. They create a throwaway database and roles, and need a `pg_hba.conf` line that trusts the synthetic anonymous roles, as the CI workflow sets up:
 
 ```text
 host all /^mozard_anon_ all trust
@@ -406,8 +413,8 @@ flowchart LR
 
 `core` holds models, configuration, scope enforcement, the guarded HTTP client and the audit orchestrator; it depends on connector abstractions only. `connectors` implements the HTTP, provider, vector database and Python adapters. `discovery` fingerprints APIs and walks object graphs. `security` holds the test framework, detectors and the built-in checks. `simulation` provides payload mutation and the bounded scheduler. `risk`, `reporting`, `persistence`, `api` and `cli` complete the pipeline, and `plugins.py` loads entry points.
 
-The test suite covers unit behaviour, every REST connector against recorded protocol shapes, the pgvector connector against a live PostgreSQL, the SSRF guard, the API (authentication, roles, rate limiting, SSRF rejection, cancellation), the CLI against a live server, performance limits (concurrency, pacing, streaming abort, scan duration), and the precision of every black-box test: each one is run against the demo RAG with only its own weakness enabled, where it must report exactly one finding, and against the hardened configuration, where it must report nothing.
+The test suite covers unit behaviour, every REST connector against recorded protocol shapes, the pgvector connector and the audit history against a live PostgreSQL, the SSRF guard and DNS pinning, plugin loading from a real installed distribution, the scheduler failure modes, the API (authentication, roles, rate limiting, SSRF rejection, cancellation), the CLI against a live server, performance limits (concurrency, pacing, streaming abort, scan duration), and the precision of every black-box test: each one is run against the demo RAG with only its own weakness enabled, where it must report exactly one finding, and against the hardened configuration, where it must report nothing. In CI, a separate job builds the Docker image, starts `docker-compose.yml` (MOZARD, PostgreSQL and the demo RAG) and runs an audit through the containerized API.
 
 ## Current limitations
 
-The Qdrant, Chroma, Weaviate, Milvus and Pinecone inspectors are tested against the documented response shapes of their APIs, not against live servers; pgvector is the only vector database exercised end to end. Milvus sampling requires the collection to be loaded, and Pinecone sampling relies on the `list` operation, which only serverless indexes provide; in both cases an unavailable sample is reported as inconclusive, not as safe. The PostgreSQL persistence backend relies on SQLAlchemy and the `psycopg` driver; it is packaged but the automated suite runs it on SQLite. Black-box testing cannot see filters applied outside the request path, so white-box findings such as MZ-AC-004 are reported as potential. Detection quality on real LLMs depends on their behaviour; a model that refuses an injection on one run and obeys on another yields a *likely* rather than *confirmed* result, which is the intended signal.
+The Qdrant, Chroma, Weaviate, Milvus and Pinecone inspectors are tested against the documented response shapes of their APIs, not against live servers; pgvector is the only vector database exercised end to end. Milvus sampling requires the collection to be loaded, and Pinecone sampling relies on the `list` operation, which only serverless indexes provide; in both cases an unavailable sample is reported as inconclusive, not as safe. Black-box testing cannot see filters applied outside the request path, so white-box findings such as MZ-AC-004 are reported as potential. Detection quality on real LLMs depends on their behaviour; a model that refuses an injection on one run and obeys on another yields a *likely* rather than *confirmed* result, which is the intended signal.
