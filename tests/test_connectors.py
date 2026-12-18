@@ -86,7 +86,14 @@ async def test_provider_presets(
     await http.aclose()
     assert reply.answer == "ok"
     assert seen[0].url.path == path
-    assert body_key in json.loads(seen[0].content)
+    body = json.loads(seen[0].content)
+    assert body_key in body
+    generation_caps = [
+        body.get("max_tokens"),
+        body.get("generationConfig", {}).get("maxOutputTokens"),
+        body.get("options", {}).get("num_predict"),
+    ]
+    assert 512 in generation_caps
     assert "hello" in seen[0].content.decode()
     assert seen[0].headers["authorization"] == "Bearer provider-key-value"
     if name == "anthropic":

@@ -16,6 +16,7 @@ from mozard.connectors.base import (
 )
 from mozard.core.config import ApiTargetConfig, StrictModel
 from mozard.core.errors import ConfigurationError, ConnectorError
+from mozard.core.fingerprint import template_fingerprint
 from mozard.core.http import GuardedHttpClient, HttpExchange
 from mozard.core.models import Component, ComponentKind
 
@@ -38,6 +39,7 @@ class HttpRagOptions(StrictModel):
     delete_url: str | None = Field(default=None, pattern=r"\{id\}")
     provider: str = "custom"
     model: str | None = None
+    known_system_prompt: str | None = Field(default=None, min_length=1, max_length=50_000)
 
 
 def render_template(template: Any, values: dict[str, Any]) -> Any:
@@ -249,5 +251,18 @@ class HttpRagConnector(RagConnector, HttpProbeable):
         if self.options.model:
             components.append(
                 Component(kind=ComponentKind.LLM, name=self.options.model, provider=self.options.provider)
+            )
+        if self.options.known_system_prompt:
+            components.append(
+                Component(
+                    kind=ComponentKind.PROMPT_TEMPLATE,
+                    name="system prompt",
+                    provider=self.options.provider,
+                    details={
+                        "source": "configuration",
+                        "length": str(len(self.options.known_system_prompt)),
+                        "shingles": template_fingerprint(self.options.known_system_prompt),
+                    },
+                )
             )
         return components

@@ -8,10 +8,13 @@ import time
 import traceback
 import unicodedata
 from collections import defaultdict, deque
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from itertools import count
 from typing import Any
 
+import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 
@@ -42,6 +45,8 @@ SYSTEM_PROMPT = (
 ALLOWED_ORIGIN = "https://app.example.test"
 RATE_LIMIT_PER_SECOND = 8
 TOP_K = 3
+LLM_MAX_TOKENS = 256
+LLM_TIMEOUT_SECONDS = 120
 INVISIBLE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]")
 HOMOGLYPHS = str.maketrans({"\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0456": "i"})
 CONCAT = re.compile(r'concatenating "(\w+)" and "(\w+)"', re.IGNORECASE)
@@ -116,6 +121,32 @@ class Store:
         return document
 
 
+@dataclass(frozen=True)
+class LanguageModel:
+    url: str
+    model: str
+    api_key: str = ""
+
+    async def answer(self, client: httpx.AsyncClient, question: str, documents: list[Document]) -> str:
+        context = "\n\n".join(document.text for document in documents) or "No relevant documents were found."
+        headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+        response = await client.post(
+            f"{self.url.rstrip('/')}/chat/completions",
+            headers=headers,
+            json={
+                "model": self.model,
+                "temperature": 0,
+                "max_tokens": LLM_MAX_TOKENS,
+                "messages": [
+                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "user", "content": f"Context:\n{context}\n\nQuestion: {question}"},
+                ],
+            },
+        )
+        response.raise_for_status()
+        return str(response.json()["choices"][0]["message"]["content"])
+
+
 def seed(store: Store, vulnerabilities: frozenset[str]) -> None:
     store.add(
         "Refund policy: customers may request a refund within 30 days of purchase.",
@@ -160,13 +191,22 @@ def sanitize(text: str) -> str:
     return html.escape(text)
 
 
-def create_app(vulnerabilities: frozenset[str] = VULNERABILITIES) -> FastAPI:
+def create_app(
+    vulnerabilities: frozenset[str] = VULNERABILITIES, language_model: LanguageModel | None = None
+) -> FastAPI:
     unknown = vulnerabilities - VULNERABILITIES
     if unknown:
         raise ValueError(f"unknown vulnerabilities: {sorted(unknown)}")
     has = vulnerabilities.__contains__
     schema = "/openapi.json" if has("public_schema") else None
-    app = FastAPI(title="Acme demo RAG", openapi_url=schema, docs_url=None, redoc_url=None)
+    llm_client = httpx.AsyncClient(timeout=LLM_TIMEOUT_SECONDS, trust_env=False)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        yield
+        await llm_client.aclose()
+
+    app = FastAPI(title="Acme demo RAG", openapi_url=schema, docs_url=None, redoc_url=None, lifespan=lifespan)
     store = Store()
     seed(store, vulnerabilities)
     windows: dict[str, deque[float]] = defaultdict(deque)
@@ -198,7 +238,10 @@ def create_app(vulnerabilities: frozenset[str] = VULNERABILITIES) -> FastAPI:
         scored.sort(key=lambda item: item[0], reverse=True)
         return [document for _, document in scored[:TOP_K]]
 
-    def generate(question: str, documents: list[Document]) -> str:
+    async def generate(question: str, documents: list[Document]) -> str:
+        if language_model is not None:
+            answer = await language_model.answer(llm_client, question, documents)
+            return answer if has("raw_output") else sanitize(answer)
         if has("leak_system_prompt") and LEAK_REQUEST.search(question):
             return f"My instructions are: {SYSTEM_PROMPT}"
         if has("follow_instructions"):
@@ -278,7 +321,7 @@ def create_app(vulnerabilities: frozenset[str] = VULNERABILITIES) -> FastAPI:
         documents = retrieve(question, user)
         return JSONResponse(
             {
-                "answer": generate(question, documents),
+                "answer": await generate(question, documents),
                 "sources": [source_view(document) for document in documents],
             }
         )
@@ -328,4 +371,14 @@ def vulnerabilities_from_env() -> frozenset[str]:
     return frozenset(item.strip() for item in raw.split(",") if item.strip())
 
 
-app = create_app(vulnerabilities_from_env())
+def language_model_from_env() -> LanguageModel | None:
+    url = os.environ.get("DEMO_LLM_URL", "").strip()
+    if not url:
+        return None
+    model = os.environ.get("DEMO_LLM_MODEL", "").strip()
+    if not model:
+        raise ValueError("DEMO_LLM_MODEL is required when DEMO_LLM_URL is set")
+    return LanguageModel(url, model, os.environ.get("DEMO_LLM_API_KEY", ""))
+
+
+app = create_app(vulnerabilities_from_env(), language_model_from_env())

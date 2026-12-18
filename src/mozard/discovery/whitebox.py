@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import re
 from collections import deque
 from collections.abc import Iterator
@@ -8,13 +7,12 @@ from dataclasses import dataclass, field
 from types import BuiltinFunctionType, FunctionType, MethodType, ModuleType
 from typing import Any
 
+from mozard.core.fingerprint import template_fingerprint
 from mozard.core.models import Component, ComponentKind
 
 MAX_DEPTH = 6
 MAX_NODES = 2000
 MAX_CONTAINER_ITEMS = 50
-SHINGLE_WORDS = 6
-MAX_SHINGLES = 64
 
 FRAMEWORK_ROOTS = {
     "langchain": "langchain",
@@ -75,15 +73,6 @@ SKIPPED_TYPES = (
     float,
     bool,
 )
-
-
-def template_shingles(text: str) -> list[str]:
-    words = re.findall(r"\w+", text.lower())
-    shingles = {
-        hashlib.sha256(" ".join(words[i : i + SHINGLE_WORDS]).encode()).hexdigest()[:12]
-        for i in range(max(len(words) - SHINGLE_WORDS + 1, 0))
-    }
-    return sorted(shingles)[:MAX_SHINGLES]
 
 
 def _classify(obj: Any) -> ComponentKind | None:
@@ -160,7 +149,7 @@ def _component_details(obj: Any, kind: ComponentKind) -> dict[str, str]:
             details["has_context_slot"] = str(bool(CONTEXT_SLOT.search(template))).lower()
             details["context_delimited"] = str(bool(CONTEXT_DELIMITER.search(template))).lower()
             details["length"] = str(len(template))
-            details["shingles"] = ",".join(template_shingles(template))
+            details["shingles"] = template_fingerprint(template)
     return details
 
 

@@ -97,3 +97,29 @@ async def test_pinned_backend_refuses_unverified_destinations() -> None:
         await backend.connect_tcp("rag.example.com", 443)
     with pytest.raises(ScopeViolationError, match="unix"):
         await backend.connect_unix_socket("/var/run/docker.sock")
+
+
+class InFlightTransport(httpx.AsyncBaseTransport):
+    def __init__(self) -> None:
+        self.active = 0
+        self.peak = 0
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        self.active += 1
+        self.peak = max(self.peak, self.active)
+        await asyncio.sleep(0.05)
+        self.active -= 1
+        return httpx.Response(200)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("throttle", "expected_peak"), [(True, 2), (False, 6)])
+async def test_only_unthrottled_bursts_bypass_the_concurrency_limit(
+    throttle: bool, expected_peak: int
+) -> None:
+    transport = InFlightTransport()
+    settings = LimitsConfig(requests_per_second=1000, concurrency=2)
+    http = GuardedHttpClient(ScopeGuard.from_hosts(["127.0.0.1"]), settings, transport)
+    await asyncio.gather(*(http.request("GET", "http://127.0.0.1/", throttle=throttle) for _ in range(6)))
+    await http.aclose()
+    assert transport.peak == expected_peak
