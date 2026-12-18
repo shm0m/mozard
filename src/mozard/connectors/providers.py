@@ -37,6 +37,7 @@ def openai_options(options: LlmPresetOptions, provider: str) -> HttpRagOptions:
         response_path="choices.0.message.content",
         provider=provider,
         model=options.model,
+        known_system_prompt=options.system_prompt,
     )
 
 
@@ -54,6 +55,7 @@ def anthropic_options(options: LlmPresetOptions) -> HttpRagOptions:
         response_path="content",
         provider="anthropic",
         model=options.model,
+        known_system_prompt=options.system_prompt,
     )
 
 
@@ -70,6 +72,7 @@ def gemini_options(options: LlmPresetOptions) -> HttpRagOptions:
         response_path="candidates.0.content.parts",
         provider="google-gemini",
         model=options.model,
+        known_system_prompt=options.system_prompt,
     )
 
 
@@ -79,12 +82,13 @@ def ollama_options(options: LlmPresetOptions) -> HttpRagOptions:
         request_template={
             "model": options.model,
             "stream": False,
-            "options": {"temperature": 0},
+            "options": {"temperature": 0, "num_predict": options.max_tokens},
             "messages": _chat_messages(options),
         },
         response_path="message.content",
         provider="ollama",
         model=options.model,
+        known_system_prompt=options.system_prompt,
     )
 
 

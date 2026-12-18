@@ -110,7 +110,8 @@ class GuardedHttpClient:
         self.limits = limits
         self.requests_sent = 0
         pool_limits = httpx.Limits(
-            max_connections=limits.concurrency * 2, max_keepalive_connections=limits.concurrency
+            max_connections=max(limits.concurrency * 2, limits.burst_size),
+            max_keepalive_connections=limits.concurrency,
         )
         if transport is None:
             transport = (
@@ -145,10 +146,12 @@ class GuardedHttpClient:
         attempts = self.limits.max_retries + 1 if retry else 1
         for attempt in range(1, attempts + 1):
             self._consume_budget()
-            if throttle:
-                await self._throttle()
             try:
-                async with self._semaphore:
+                if throttle:
+                    await self._throttle()
+                    async with self._semaphore:
+                        exchange = await self._send(method, url, headers, json_body, content)
+                else:
                     exchange = await self._send(method, url, headers, json_body, content)
             except httpx.HTTPError as error:
                 if attempt == attempts:

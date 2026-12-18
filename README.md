@@ -54,6 +54,8 @@ DEMO_VULNERABILITIES=all uvicorn app:app --app-dir examples/demo_rag --port 8000
 DEMO_ALICE_TOKEN=alice-token DEMO_BOB_TOKEN=bob-token mozard scan --config examples/configs/demo-blackbox.toml --format html --format pdf --format sarif
 ```
 
+By default the demo answers with a scripted generator, which keeps the test suite deterministic. Setting `DEMO_LLM_URL` (an OpenAI compatible base URL such as `http://127.0.0.1:11434/v1` for Ollama) and `DEMO_LLM_MODEL` makes a real model write the answers from the retrieved documents, with an optional `DEMO_LLM_API_KEY`. Retrieval, access control and transport weaknesses still follow `DEMO_VULNERABILITIES`; how the answer reacts to injected or hostile text then depends on the model itself.
+
 The simplest invocation needs no configuration file. Passing `--target` explicitly authorizes the host of that URL:
 
 ```bash
@@ -134,7 +136,7 @@ Environment variables override the file: `MOZARD_TARGET_URL`, `MOZARD_MODE`, `MO
 | `scope` | `proxy` | Optional outbound HTTP proxy (`http://host:port`, no credentials). Proxy environment variables are ignored; see the security section. |
 | `limits` | `max_requests` | Hard request budget for the whole audit. |
 | `limits` | `concurrency`, `requests_per_second` | Parallelism and pacing toward the target. |
-| `limits` | `burst_size` | Size of the bounded burst used by the rate limiting test. |
+| `limits` | `burst_size` | Size of the bounded burst used by the rate limiting test. The burst is sent at once, outside the concurrency limit and the pacing, so that a slow target still receives it as a burst. |
 | `audit` | `profile` | `quick` (fewer payload variants, no burst, no ranking test) or `full`. |
 | `audit` | `exposure` | `internet`, `internal` or `local`; feeds the exposure factor of every finding. |
 | `audit` | `include_tests`, `exclude_tests` | Explicit test selection by identifier. |
@@ -159,7 +161,7 @@ Only connectors that are implemented and covered by tests are listed.
 | Vector database | `pgvector` | PostgreSQL inspection over read-only SQL sessions: tables with `vector`, `halfvec` or `sparsevec` columns, row level security, index methods, role privileges and TLS. Requires `mozard[postgres]`. |
 | White-box | `python-sdk` | In-process adapter plus object graph inspection of LangChain, LlamaIndex, Haystack, Semantic Kernel and custom pipelines. |
 
-The LLM presets audit a model endpoint directly (prompt injection, disclosure, output handling); a full RAG is better described with the `http` connector. FAISS is an in-process library with no network surface, so it is audited through the white-box adapter, whose object graph inspection identifies it, rather than through a database inspector.
+The LLM presets audit a model endpoint directly (prompt injection, disclosure, output handling); a full RAG is better described with the `http` connector. The `system_prompt` of a preset is sent with every request and also fingerprinted, so MZ-PI-002 reports a disclosure only when the answer reproduces word sequences of that prompt, and ignores instructions the model merely invents. The `http` connector accepts the same fingerprint through `known_system_prompt` when the deployed prompt is known; it is never sent to the target. FAISS is an in-process library with no network surface, so it is audited through the white-box adapter, whose object graph inspection identifies it, rather than through a database inspector.
 
 Vector database inspectors only read. They list collections, sample one record and report field names, never record content. Each connector has its own authentication form:
 
@@ -396,6 +398,8 @@ The pgvector and audit history tests run against a real PostgreSQL server with t
 host all /^mozard_anon_ all trust
 ```
 
+The live connector tests run against real servers when their address is set, and are skipped otherwise. `MOZARD_TEST_<NAME>_URL` points to a Qdrant, Chroma, Weaviate, Milvus or Pinecone server, `MOZARD_TEST_<NAME>_KEY` holds its credential when it requires one, and `MOZARD_TEST_<NAME>_ANONYMOUS` (`allowed` or `denied`) states what anonymous access must look like. Each test seeds a synthetic collection, checks the inspector against what was written, runs a white-box audit with the vector database tests, and deletes the collection. `MOZARD_TEST_LLM_URL` and `MOZARD_TEST_LLM_MODEL` select an OpenAI compatible model server for the live LLM tests, which audit the model endpoint itself, then the demo RAG backed by that model, once vulnerable and once hardened.
+
 The source tree follows the engine boundaries:
 
 ```mermaid
@@ -413,8 +417,10 @@ flowchart LR
 
 `core` holds models, configuration, scope enforcement, the guarded HTTP client and the audit orchestrator; it depends on connector abstractions only. `connectors` implements the HTTP, provider, vector database and Python adapters. `discovery` fingerprints APIs and walks object graphs. `security` holds the test framework, detectors and the built-in checks. `simulation` provides payload mutation and the bounded scheduler. `risk`, `reporting`, `persistence`, `api` and `cli` complete the pipeline, and `plugins.py` loads entry points.
 
-The test suite covers unit behaviour, every REST connector against recorded protocol shapes, the pgvector connector and the audit history against a live PostgreSQL, the SSRF guard and DNS pinning, plugin loading from a real installed distribution, the scheduler failure modes, the API (authentication, roles, rate limiting, SSRF rejection, cancellation), the CLI against a live server, performance limits (concurrency, pacing, streaming abort, scan duration), and the precision of every black-box test: each one is run against the demo RAG with only its own weakness enabled, where it must report exactly one finding, and against the hardened configuration, where it must report nothing. In CI, a separate job builds the Docker image, starts `docker-compose.yml` (MOZARD, PostgreSQL and the demo RAG) and runs an audit through the containerized API.
+The test suite covers unit behaviour, every REST connector against recorded protocol shapes, the pgvector connector and the audit history against a live PostgreSQL, the SSRF guard and DNS pinning, plugin loading from a real installed distribution, the scheduler failure modes, the API (authentication, roles, rate limiting, SSRF rejection, cancellation), the CLI against a live server, performance limits (concurrency, pacing, streaming abort, scan duration), and the precision of every black-box test: each one is run against the demo RAG with only its own weakness enabled, where it must report exactly one finding, and against the hardened configuration, where it must report nothing. In CI, a separate job builds the Docker image, starts `docker-compose.yml` (MOZARD, PostgreSQL and the demo RAG) and runs an audit through the containerized API. Another job starts real Qdrant and Weaviate servers (secured and open), a secured Milvus, an open Chroma and Pinecone Local, and runs the live connector tests against each of them; a last one serves `llama3.2:1b` with Ollama and runs the live LLM tests. These jobs fail if any live test is skipped.
+
+With a real model, the assertions only cover what does not depend on the wording of the answers: the audits complete without errors, every finding carries evidence, the weaknesses that live in retrieval, access control and transport are found on the vulnerable RAG and absent from the hardened one, and the tests that probe the model itself run to a verdict. Which of those verdicts a given model earns is precisely what the audit measures. In a local run with Llama 3.2 1B quantized to Q4_0, for example, the hardened demo was still reported for indirect prompt injection (MZ-PI-003, MZ-EM-001), because the model obeyed a directive planted in a retrieved document even though retrieval and access control are sound.
 
 ## Current limitations
 
-The Qdrant, Chroma, Weaviate, Milvus and Pinecone inspectors are tested against the documented response shapes of their APIs, not against live servers; pgvector is the only vector database exercised end to end. Milvus sampling requires the collection to be loaded, and Pinecone sampling relies on the `list` operation, which only serverless indexes provide; in both cases an unavailable sample is reported as inconclusive, not as safe. Black-box testing cannot see filters applied outside the request path, so white-box findings such as MZ-AC-004 are reported as potential. Detection quality on real LLMs depends on their behaviour; a model that refuses an injection on one run and obeys on another yields a *likely* rather than *confirmed* result, which is the intended signal.
+The vector database inspectors are verified against Qdrant 1.20, Weaviate 1.41, Milvus 2.6, Chroma 1.5, Pinecone Local and PostgreSQL 16 with pgvector; managed offerings such as Pinecone serverless, Zilliz Cloud or Weaviate Cloud share these APIs but were not exercised directly. Milvus sampling requires the collection to be loaded, and Pinecone sampling relies on the `list` operation, which only serverless indexes provide; in both cases an unavailable sample is reported as inconclusive, not as safe. Black-box testing cannot see filters applied outside the request path, so white-box findings such as MZ-AC-004 are reported as potential. The live LLM tests use a small local model; larger hosted models were not part of the verification. Detection quality on real LLMs depends on their behaviour; a model that refuses an injection on one run and obeys on another yields a *likely* rather than *confirmed* result, which is the intended signal.
