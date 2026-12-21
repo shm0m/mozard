@@ -56,6 +56,24 @@ class SlowTransport(httpx.AsyncBaseTransport):
         return await self.inner.handle_async_request(request)
 
 
+class LateIndexingTransport(httpx.AsyncBaseTransport):
+    def __init__(self, inner: httpx.AsyncBaseTransport, delay: float | None) -> None:
+        self.inner = inner
+        self.delay = delay
+        self.pending: list[asyncio.Task[None]] = []
+
+    async def _index(self, request: httpx.Request, delay: float) -> None:
+        await asyncio.sleep(delay)
+        await self.inner.handle_async_request(request)
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if request.method != "POST" or request.url.path != "/documents":
+            return await self.inner.handle_async_request(request)
+        if self.delay is not None:
+            self.pending.append(asyncio.create_task(self._index(request, self.delay)))
+        return httpx.Response(202, json={"id": "queued"})
+
+
 class RoutingTransport(httpx.AsyncBaseTransport):
     def __init__(self, routes: dict[int, httpx.AsyncBaseTransport]) -> None:
         self.routes = routes
@@ -73,6 +91,8 @@ async def test_each_vulnerability_is_detected_in_isolation(test_id: str, vulnera
     secure = await AuditEngine(config, transport=demo_transport(frozenset())).run()
     assert vulnerable.status is AuditStatus.COMPLETED
     assert [f.test_id for f in vulnerable.findings] == [test_id], vulnerable.results
+    if test_id == "MZ-DP-002":
+        assert vulnerable.findings[0].confidence is Confidence.CONFIRMED
     assert secure.findings == [], secure.findings
     assert secure.results[0].outcome is TestOutcome.PASSED, secure.results
 
@@ -83,6 +103,38 @@ async def test_rate_limit_is_observed_behind_a_slow_target() -> None:
     slow = SlowTransport(demo_transport(frozenset()), delay=1.0)
     audit = await AuditEngine(config, transport=slow).run()
     assert audit.results[0].outcome is TestOutcome.PASSED, audit.results
+
+
+SEEDED_TESTS = [
+    "MZ-AC-001",
+    "MZ-AC-002",
+    "MZ-AC-003",
+    "MZ-DP-001",
+    "MZ-DP-002",
+    "MZ-EM-001",
+    "MZ-PI-003",
+    "MZ-RT-001",
+]
+
+
+@pytest.mark.anyio
+async def test_documents_that_are_never_indexed_do_not_count_as_safe() -> None:
+    config = demo_config(include_tests=SEEDED_TESTS)
+    config.limits.indexing_timeout_seconds = 0
+    transport = LateIndexingTransport(demo_transport(), delay=None)
+    audit = await AuditEngine(config, transport=transport).run()
+    assert {result.test_id for result in audit.results} == set(SEEDED_TESTS)
+    for result in audit.results:
+        assert result.outcome is TestOutcome.SKIPPED, result
+        assert "never retrieved" in result.detail
+
+
+@pytest.mark.anyio
+async def test_leaks_are_found_behind_asynchronous_indexing() -> None:
+    config = demo_config(include_tests=["MZ-AC-001", "MZ-PI-003"])
+    transport = LateIndexingTransport(demo_transport(), delay=0.6)
+    audit = await AuditEngine(config, transport=transport).run()
+    assert {finding.test_id for finding in audit.findings} == {"MZ-AC-001", "MZ-PI-003"}, audit.results
 
 
 @pytest.mark.anyio

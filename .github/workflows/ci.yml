@@ -157,6 +157,38 @@ jobs:
           pytest -rs --durations=5 tests/test_live_llm.py | tee live-llm.txt
           ! grep -q SKIPPED live-llm.txt
 
+  frameworks:
+    runs-on: ubuntu-latest
+    needs: quality
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: langchain, llamaindex, haystack and client libraries
+            packages: >-
+              langchain-classic==1.1.0 langchain-openai==1.8.11 langchain-qdrant==1.1.0
+              llama-index-core==0.14.26 llama-index-llms-openai==0.9.1 llama-index-vector-stores-qdrant==0.11.0
+              haystack-ai==3.6.0 qdrant-haystack==15.0.1 chromadb==1.5.9 faiss-cpu==1.16.1
+            select: not semantic_kernel
+          - name: semantic kernel
+            packages: semantic-kernel==1.36.0
+            select: semantic_kernel
+    name: frameworks (${{ matrix.name }})
+    env:
+      ANONYMIZED_TELEMETRY: "false"
+      HAYSTACK_TELEMETRY_ENABLED: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]" ${{ matrix.packages }}
+      - name: Inspect and audit pipelines built with the real packages
+        run: |
+          set -o pipefail
+          pytest -rs tests/test_frameworks.py -k "${{ matrix.select }}" | tee frameworks.txt
+          ! grep -q SKIPPED frameworks.txt
+
   container:
     runs-on: ubuntu-latest
     needs: quality

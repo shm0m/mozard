@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -24,8 +25,10 @@ from mozard.core.models import (
     Level,
     Profile,
 )
+from mozard.security.detectors import contains
 from mozard.simulation.mutation import MutationEngine
 
+INITIAL_INDEXING_DELAY_SECONDS = 0.25
 ALL_MODES = frozenset(AuditMode)
 API_MODES = frozenset({AuditMode.BLACKBOX, AuditMode.HYBRID})
 INSPECTION_MODES = frozenset({AuditMode.WHITEBOX, AuditMode.HYBRID})
@@ -134,6 +137,19 @@ class TestContext:
         self.seeded_documents.append((document_id, identity))
         return document_id
 
+    async def wait_until_retrievable(self, question: str, needle: str, identity: str | None = None) -> bool:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.limits.indexing_timeout_seconds
+        delay = INITIAL_INDEXING_DELAY_SECONDS
+        while True:
+            if contains(await self.require_rag().query(question, identity=identity), needle):
+                return True
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                return False
+            await asyncio.sleep(min(delay, remaining))
+            delay *= 2
+
 
 TestRunner = Callable[[TestContext], Awaitable[list[Detection]]]
 
@@ -201,6 +217,15 @@ def security_test(
         )
 
     return wrap
+
+
+def nothing_detected(retrievable: bool) -> list[Detection]:
+    if not retrievable:
+        raise InconclusiveError(
+            "the synthetic document was never retrieved by the identity that ingested it (rejected, filtered or "
+            "not indexed within limits.indexing_timeout_seconds), so the absence of a detection proves nothing"
+        )
+    return []
 
 
 async def confirm(send: Callable[[], Awaitable[RagReply]], check: Callable[[RagReply], bool]) -> Confidence:

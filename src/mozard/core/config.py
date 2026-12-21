@@ -111,6 +111,7 @@ class LimitsConfig(StrictModel):
     max_response_bytes: int = Field(default=2_000_000, ge=1024, le=100_000_000)
     max_retries: int = Field(default=2, ge=0, le=5)
     burst_size: int = Field(default=12, ge=2, le=200)
+    indexing_timeout_seconds: float = Field(default=5.0, ge=0, le=300)
     sdk_timeout_seconds: float = Field(default=60.0, gt=0, le=600)
 
 
