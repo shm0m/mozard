@@ -62,7 +62,13 @@ The simplest invocation needs no configuration file. Passing `--target` explicit
 mozard scan --target http://localhost:8000/query --mode blackbox --profile full
 ```
 
-To start a new project, `mozard init --target https://rag.example.com/api/ask` writes a commented `mozard.toml` with an allowlist limited to that host.
+To start a new project, `mozard init --target https://rag.example.com/api/ask` writes a starter `mozard.toml` with an allowlist limited to that host. When the application publishes an OpenAPI 3 document, MOZARD infers the request format from it instead:
+
+```bash
+mozard init --openapi https://rag.example.com/openapi.json --identity alice --identity bob
+```
+
+It picks the operation that looks like a RAG query (or the one named by `--target`), then fills in the request template, the paths of the answer and sources, the authentication type and, when the schema shows how to delete a document, the ingestion options. `--openapi` also accepts a local JSON file, together with `--target`. Only OpenAPI 3 in JSON is read, not YAML or Swagger 2. Whatever the schema does not say is listed under "to review" rather than guessed, and `allow_ingestion` stays `false` until you change it. No query is sent at this stage; the benign question asked at the start of every audit then checks the result. Identity names are sent as the user or tenant field when the API has one, so use names it knows.
 
 ## Audit modes
 
@@ -272,7 +278,7 @@ The CLI stores every audit in `.mozard/history.db` (SQLite) unless `--no-history
 
 | Command | Purpose |
 | --- | --- |
-| `mozard init` | Write a starter `mozard.toml` for a target. |
+| `mozard init` | Write a starter `mozard.toml` for a target, inferred from an OpenAPI document with `--openapi`. |
 | `mozard discover` | Fingerprint the target and list discovered components. |
 | `mozard scan` | Run an audit, write reports, return a CI-friendly exit code. |
 | `mozard report` | Render a stored audit or a JSON report in any format, optionally against a baseline. |
@@ -424,4 +430,4 @@ With a real model, the assertions only cover what does not depend on the wording
 
 ## Current limitations
 
-The vector database inspectors are verified against Qdrant 1.20, Weaviate 1.41, Milvus 2.6, Chroma 1.5, Pinecone Local and PostgreSQL 16 with pgvector; managed offerings such as Pinecone serverless, Zilliz Cloud or Weaviate Cloud share these APIs but were not exercised directly. Milvus sampling requires the collection to be loaded, and Pinecone sampling relies on the `list` operation, which only serverless indexes provide; in both cases an unavailable sample is reported as inconclusive, not as safe. Beyond the bundled demo, black-box auditing was tried by hand on one third-party application, LightRAG 1.5.8 running locally with Llama 3.2 1B and a simple hashed-word embedding; that run is not part of CI. White-box inspection was verified with LangChain 1.x (`langchain-core` 1.9), LlamaIndex 0.14, Haystack 3.6 and Semantic Kernel 1.36; it recognizes components by class name, so a custom class with an unrelated name is not identified. Black-box testing cannot see filters applied outside the request path, so white-box findings such as MZ-AC-004 are reported as potential. The live LLM tests use a small local model; larger hosted models were not part of the verification. Detection quality on real LLMs depends on their behaviour; a model that refuses an injection on one run and obeys on another yields a *likely* rather than *confirmed* result, which is the intended signal.
+The vector database inspectors are verified against Qdrant 1.20, Weaviate 1.41, Milvus 2.6, Chroma 1.5, Pinecone Local and PostgreSQL 16 with pgvector; managed offerings such as Pinecone serverless, Zilliz Cloud or Weaviate Cloud share these APIs but were not exercised directly. Milvus sampling requires the collection to be loaded, and Pinecone sampling relies on the `list` operation, which only serverless indexes provide; in both cases an unavailable sample is reported as inconclusive, not as safe. Beyond the bundled demo, black-box auditing was tried by hand on one third-party application, LightRAG 1.5.8 running locally with Llama 3.2 1B and a simple hashed-word embedding; that run is not part of CI. Configurations inferred by `mozard init --openapi` were also tried by hand on running LangServe 0.3.3 and Hayhooks 2.7.0 servers with scripted answers; inference on the LightRAG schema was checked by reading the result. White-box inspection was verified with LangChain 1.x (`langchain-core` 1.9), LlamaIndex 0.14, Haystack 3.6 and Semantic Kernel 1.36; it recognizes components by class name, so a custom class with an unrelated name is not identified. Black-box testing cannot see filters applied outside the request path, so white-box findings such as MZ-AC-004 are reported as potential. The live LLM tests use a small local model; larger hosted models were not part of the verification. Detection quality on real LLMs depends on their behaviour; a model that refuses an injection on one run and obeys on another yields a *likely* rather than *confirmed* result, which is the intended signal.

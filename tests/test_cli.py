@@ -14,6 +14,7 @@ from typer.testing import CliRunner
 
 from mozard import __version__
 from mozard.cli.main import app
+from mozard.core.config import load_config
 
 runner = CliRunner()
 
@@ -55,6 +56,32 @@ def test_init_creates_valid_configuration(tmp_path: Path) -> None:
     content = (tmp_path / "mozard.toml").read_text()
     assert 'allowed_hosts = ["rag.example.com"]' in content
     assert runner.invoke(app, ["init"]).exit_code == 2
+
+
+def test_init_from_openapi_document(live_target: str, tmp_path: Path) -> None:
+    schema = {
+        "openapi": "3.1.0",
+        "paths": {
+            "/ask": {"get": {"parameters": [{"name": "q", "in": "query", "schema": {"type": "string"}}]}}
+        },
+    }
+    (tmp_path / "schema.json").write_text(json.dumps(schema))
+    without_target = runner.invoke(app, ["init", "--openapi", "schema.json"])
+    assert without_target.exit_code == 2
+    assert "--target is required" in without_target.output
+    result = runner.invoke(
+        app, ["init", "--openapi", "schema.json", "--target", "https://rag.example.com", "--identity", "bob"]
+    )
+    assert result.exit_code == 0
+    assert "set response_path" in result.output
+    config = load_config(tmp_path / "mozard.toml")
+    assert config.target.api is not None
+    assert config.target.api.url == "https://rag.example.com/ask"
+    assert [identity.name for identity in config.target.api.identities] == ["bob"]
+    document_url = live_target.replace("/query", "/openapi.json")
+    unusable = runner.invoke(app, ["init", "--openapi", document_url, "--force"])
+    assert unusable.exit_code == 2
+    assert "no operation of this schema looks like a RAG query" in unusable.output
 
 
 def test_scan_blackbox_with_reports_and_history(live_target: str, tmp_path: Path) -> None:

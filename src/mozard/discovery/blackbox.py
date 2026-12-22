@@ -10,8 +10,9 @@ from mozard.core.models import Component, ComponentKind
 
 SCHEMA_PATHS = ("/openapi.json", "/swagger.json", "/v3/api-docs")
 SENSITIVE_PATH = re.compile(
-    r"ingest|upload|document|collection|index|admin|debug|internal|config", re.IGNORECASE
+    r"ingest|upload|document|collection|index|admin|debug|internal|/config(?=/|$)", re.IGNORECASE
 )
+PATH_PARAMETER = re.compile(r"\{[^{}]*\}")
 FINGERPRINT_HEADERS = ("server", "x-powered-by", "via", "x-ratelimit-limit", "ratelimit-limit")
 MAX_LISTED_PATHS = 25
 
@@ -45,7 +46,9 @@ async def discover_http_surface(connector: HttpProbeable, http: GuardedHttpClien
         paths = sorted(schema.get("paths", {})) if isinstance(schema, dict) else []
         if not paths:
             continue
-        sensitive = [path_name for path_name in paths if SENSITIVE_PATH.search(path_name)]
+        sensitive = [
+            path_name for path_name in paths if SENSITIVE_PATH.search(PATH_PARAMETER.sub("", path_name))
+        ]
         details["public_schema"] = path
         details["schema_title"] = str((schema.get("info") or {}).get("title", ""))[:120]
         details["schema_paths"] = ",".join(paths[:MAX_LISTED_PATHS])

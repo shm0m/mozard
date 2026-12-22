@@ -11,13 +11,14 @@ import typer
 import uvicorn
 
 from mozard import __version__
+from mozard.cli.starter import authorized_hosts, read_schema, starter_config
 from mozard.connectors.registry import ConnectorRegistry, default_registry
 from mozard.core.config import MozardConfig, load_config
 from mozard.core.engine import AuditEngine
-from mozard.core.errors import MozardError
+from mozard.core.errors import ConfigurationError, MozardError
 from mozard.core.logging import configure_logging
 from mozard.core.models import Audit, AuditMode, AuditStatus, Profile, Severity
-from mozard.core.scope import is_loopback_host
+from mozard.discovery.openapi import InferredApi, infer_api
 from mozard.persistence.repository import AuditRepository
 from mozard.plugins import load_plugins
 from mozard.reporting.renderers import ReportFormat, render
@@ -49,45 +50,13 @@ DatabaseOption = Annotated[
 ]
 JsonOption = Annotated[bool, typer.Option("--json", help="Machine-readable JSON output on stdout.")]
 
-CONFIG_TEMPLATE = """[target]
-name = "{name}"
-
-[target.api]
-connector = "http"
-url = "{url}"
-auth = {{ type = "bearer", token_env = "RAG_API_TOKEN" }}
-
-[target.api.options]
-method = "POST"
-request_template = {{ question = "{{prompt}}", user = "{{identity}}" }}
-response_path = "answer"
-sources_path = "sources"
-
-[[target.api.identities]]
-name = "tenant-a"
-auth = {{ type = "bearer", token_env = "RAG_TENANT_A_TOKEN" }}
-
-[[target.api.identities]]
-name = "tenant-b"
-auth = {{ type = "bearer", token_env = "RAG_TENANT_B_TOKEN" }}
-
-[scope]
-allowed_hosts = [{hosts}]
-allow_private_networks = {private}
-allow_ingestion = false
-
-[limits]
-max_requests = 400
-concurrency = 4
-requests_per_second = 5
-timeout_seconds = 30
-
-[audit]
-mode = "blackbox"
-profile = "quick"
-fail_on = "high"
-exposure = "internal"
-"""
+DEFAULT_TARGET = "http://localhost:8000/query"
+GENERIC_OPTIONS = {
+    "method": "POST",
+    "request_template": {"question": "{prompt}", "user": "{identity}"},
+    "response_path": "answer",
+    "sources_path": "sources",
+}
 
 
 class Registries:
@@ -119,8 +88,7 @@ def build_config(
     }
     extra_hosts: list[str] = []
     if target:
-        host = (urlsplit(target).hostname or "").lower()
-        extra_hosts = [host, "127.0.0.1", "::1"] if is_loopback_host(host) else [host]
+        extra_hosts = authorized_hosts((urlsplit(target).hostname or "").lower())
     config = load_config(path, overrides, extra_hosts)
     if allow_private:
         config.scope.allow_private_networks = True
@@ -173,27 +141,49 @@ def write_reports(
 
 @app.command()
 def init(
-    target: Annotated[
-        str, typer.Option("--target", "-t", help="RAG API URL to audit.")
-    ] = "http://localhost:8000/query",
+    target: Annotated[str | None, typer.Option("--target", "-t", help="RAG API URL to audit.")] = None,
+    openapi: Annotated[
+        str | None,
+        typer.Option("--openapi", help="OpenAPI 3 JSON document (URL or file) used to infer the API format."),
+    ] = None,
+    identity: Annotated[
+        list[str] | None,
+        typer.Option("--identity", help="Test identity to declare; repeat it to unlock isolation tests."),
+    ] = None,
     output: Annotated[Path, typer.Option("--output", "-o")] = DEFAULT_CONFIG,
+    allow_private: Annotated[bool, typer.Option("--allow-private")] = False,
     force: Annotated[bool, typer.Option("--force", help="Overwrite an existing file.")] = False,
 ) -> None:
     if output.exists() and not force:
         typer.secho(f"{output} already exists; use --force to overwrite", fg=typer.colors.RED, err=True)
         raise typer.Exit(EXIT_USAGE)
-    host = (urlsplit(target).hostname or "localhost").lower()
-    hosts = [host, "127.0.0.1"] if is_loopback_host(host) else [host]
-    output.write_text(
-        CONFIG_TEMPLATE.format(
-            name=host,
-            url=target,
-            hosts=", ".join(f'"{item}"' for item in hosts),
-            private=str(is_loopback_host(host)).lower(),
-        ),
-        encoding="utf-8",
-    )
-    typer.echo(f"created {output}; set the token environment variables before scanning")
+    try:
+        if openapi:
+            inferred = infer_from_schema(openapi, target, bool(identity), allow_private)
+            identities = identity or []
+        else:
+            inferred = InferredApi(target or DEFAULT_TARGET, GENERIC_OPTIONS, {"type": "bearer"})
+            identities = identity or ["tenant-a", "tenant-b"]
+        content = starter_config(inferred.url, inferred.options, inferred.auth, identities, allow_private)
+    except MozardError as error:
+        raise fail(error) from None
+    output.write_text(content, encoding="utf-8")
+    typer.echo(f"created {output} for {inferred.url}; set the token environment variables before scanning")
+    if inferred.alternatives:
+        typer.echo(f"other candidates, selectable with --target: {', '.join(inferred.alternatives)}")
+    for warning in inferred.warnings:
+        typer.secho(f"  to review: {warning}", fg=typer.colors.YELLOW)
+
+
+def infer_from_schema(
+    source: str, target: str | None, with_identities: bool, allow_private: bool
+) -> InferredApi:
+    if target is None:
+        parts = urlsplit(source)
+        if not parts.netloc:
+            raise ConfigurationError("--target is required when --openapi is a file")
+        target = f"{parts.scheme}://{parts.netloc}"
+    return infer_api(read_schema(source, allow_private), target, with_identities)
 
 
 @app.command()
