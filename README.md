@@ -412,7 +412,7 @@ The `rust` directory holds a second implementation of MOZARD as a single native 
 cargo install --locked --git https://github.com/shm0m/mozard --branch main mozard
 ```
 
-Pushing a `v*` tag that matches the version in `rust/Cargo.toml` runs the `release` workflow: it tests and builds the executable for Linux (x86-64 and ARM64), macOS (Apple silicon) and Windows (x86-64), then attaches the archives and their SHA-256 checksums to a GitHub release.
+Pushing a `v*` tag that matches the version in `rust/Cargo.toml` runs the `release` workflow: it tests and builds the executable for Linux (x86-64 and ARM64), macOS (Apple silicon) and Windows (x86-64), then attaches the archives and their SHA-256 checksums to the GitHub release of that tag, which it creates when needed.
 
 The commands, options, exit codes, `mozard.toml` format, report formats, REST API routes and history database are the same, so either edition can continue an audit history started by the other. CI runs both against the same targets (the demo RAG, vulnerable and hardened, the LLM provider presets, the REST vector databases and pgvector) and fails if an outcome, severity, risk score or finding fingerprint differs.
 
