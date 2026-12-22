@@ -60,6 +60,7 @@ async def test_all_formats_render_without_credentials(audits: tuple[Audit, Audit
     assert len(run["results"]) == len(vulnerable.findings)
     assert {rule["id"] for rule in run["tool"]["driver"]["rules"]} == {f.test_id for f in vulnerable.findings}
     assert all(r["properties"]["security-severity"] for r in run["results"])
+    assert all(float(rule["properties"]["security-severity"]) for rule in run["tool"]["driver"]["rules"])
 
 
 @pytest.mark.anyio

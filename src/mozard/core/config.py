@@ -129,6 +129,7 @@ class AuditSettings(StrictModel):
     mode: AuditMode = AuditMode.BLACKBOX
     profile: Profile = Profile.QUICK
     fail_on: Severity | None = Severity.HIGH
+    min_coverage: float = Field(default=0.0, ge=0, le=1)
     exposure: Literal["internet", "internal", "local"] = "internal"
     include_tests: list[str] = Field(default_factory=list)
     exclude_tests: list[str] = Field(default_factory=list)

@@ -89,6 +89,9 @@ class HttpProbeable(ABC):
         throttle: bool = True,
     ) -> HttpExchange: ...
 
+    def served(self, exchange: HttpExchange) -> bool:
+        return exchange.ok
+
 
 @dataclass(frozen=True)
 class CollectionListing:

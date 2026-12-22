@@ -97,6 +97,22 @@ def test_unusable_baseline_and_database_are_refused_before_scanning(tmp_path: Pa
     assert "cannot open the audit database" in result.output
 
 
+def test_insufficient_coverage_fails_the_scan(
+    live_target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "strict.toml").write_text(
+        f'[target.api]\nurl = "{live_target}"\n[scope]\nallowed_hosts = ["127.0.0.1"]\n[audit]\nmin_coverage = 1.0\n'
+    )
+    assert runner.invoke(app, ["scan", "-c", "strict.toml"]).exit_code == 3
+    (tmp_path / "small.toml").write_text(
+        f'[target.api]\nurl = "{live_target}"\n[scope]\nallowed_hosts = ["127.0.0.1"]\n'
+        '[limits]\nmax_requests = 4\n[audit]\ninclude_tests = ["MZ-SD-001"]\n'
+    )
+    starved = runner.invoke(app, ["scan", "-c", "small.toml"])
+    assert starved.exit_code == 3
+    assert "not tested: MZ-SD-001 request budget of 4 exhausted" in starved.output
+
+
 def test_fail_on_new_compares_with_stored_history(live_target: str) -> None:
     command = ["scan", "--target", live_target, "--fail-on-new", "--json"]
     first = runner.invoke(app, command)

@@ -109,6 +109,7 @@ class GuardedHttpClient:
         self.guard = guard
         self.limits = limits
         self.requests_sent = 0
+        self.budget: int | None = limits.max_requests
         pool_limits = httpx.Limits(
             max_connections=max(limits.concurrency * 2, limits.burst_size),
             max_keepalive_connections=limits.concurrency,
@@ -169,8 +170,8 @@ class GuardedHttpClient:
         await self._client.aclose()
 
     def _consume_budget(self) -> None:
-        if self.requests_sent >= self.limits.max_requests:
-            raise BudgetExhaustedError(f"request budget of {self.limits.max_requests} exhausted")
+        if self.budget is not None and self.requests_sent >= self.budget:
+            raise BudgetExhaustedError(f"request budget of {self.budget} exhausted")
         self.requests_sent += 1
 
     async def _throttle(self) -> None:

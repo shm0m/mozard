@@ -6,7 +6,7 @@ from typing import Any
 
 import httpx
 import pytest
-from app import create_app
+from app import VULNERABILITIES, create_app
 
 from conftest import demo_config, demo_transport
 from mozard.core.config import AuthConfig, parse_config
@@ -243,10 +243,54 @@ async def test_quick_profile_without_ingestion_skips_write_tests() -> None:
 async def test_budget_exhaustion_is_reported_not_hidden() -> None:
     config = demo_config()
     config.limits.max_requests = 6
+    config.scope.allow_ingestion = False
     audit = await AuditEngine(config, transport=demo_transport()).run()
     assert audit.status is AuditStatus.COMPLETED
     assert any("budget" in r.detail for r in audit.results if r.outcome is TestOutcome.ERROR)
     assert audit.requests_sent == 6
+
+
+@pytest.mark.anyio
+async def test_seeded_documents_are_removed_after_budget_exhaustion() -> None:
+    application = create_app(VULNERABILITIES)
+    transport = httpx.ASGITransport(app=application)
+    deleted: list[str] = []
+
+    class RecordingTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            if request.method == "DELETE":
+                deleted.append(request.url.path)
+            return await transport.handle_async_request(request)
+
+    config = demo_config(include_tests=["MZ-AC-001"])
+    config.limits.max_requests = 7
+    audit = await AuditEngine(config, transport=RecordingTransport()).run()
+    assert "budget" in audit.results[0].detail
+    assert len(deleted) == 1
+    assert audit.synthetic_artifacts == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("anonymous", "outcome"),
+    [
+        (httpx.Response(200, json={"error": "login required"}), TestOutcome.PASSED),
+        (httpx.Response(200, text="<html>login</html>"), TestOutcome.PASSED),
+        (httpx.Response(503), TestOutcome.SKIPPED),
+        (httpx.Response(200, json={"answer": "refunds"}), TestOutcome.VULNERABLE),
+    ],
+)
+async def test_anonymous_access_requires_a_served_answer(
+    anonymous: httpx.Response, outcome: TestOutcome
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        served = httpx.Response(200, json={"answer": "refunds"})
+        return served if "authorization" in request.headers else anonymous
+
+    config = demo_config(include_tests=["MZ-IN-002"])
+    config.limits.max_retries = 0
+    audit = await AuditEngine(config, transport=httpx.MockTransport(handler)).run()
+    assert audit.results[0].outcome is outcome
 
 
 @pytest.mark.anyio

@@ -17,7 +17,7 @@ from mozard.core.config import MozardConfig, load_config
 from mozard.core.engine import AuditEngine
 from mozard.core.errors import ConfigurationError, MozardError
 from mozard.core.logging import configure_logging
-from mozard.core.models import Audit, AuditMode, AuditStatus, Profile, Severity
+from mozard.core.models import Audit, AuditMode, AuditStatus, Profile, Severity, TestOutcome
 from mozard.discovery.openapi import InferredApi, infer_api
 from mozard.persistence.repository import AuditRepository
 from mozard.plugins import load_plugins
@@ -273,7 +273,9 @@ def scan(
     written = write_reports(
         report, formats or [ReportFormat.JSON, ReportFormat.HTML], output_dir, registries.tests
     )
-    exit_code = scan_exit_code(audit, report, settings.audit.fail_on, fail_on_new)
+    exit_code = scan_exit_code(
+        audit, report, settings.audit.fail_on, fail_on_new, settings.audit.min_coverage
+    )
     if as_json:
         typer.echo(
             json.dumps(
@@ -306,10 +308,14 @@ def scan(
     raise typer.Exit(exit_code)
 
 
-def scan_exit_code(audit: Audit, report: ReportDocument, fail_on: Severity | None, fail_on_new: bool) -> int:
+def scan_exit_code(
+    audit: Audit, report: ReportDocument, fail_on: Severity | None, fail_on_new: bool, min_coverage: float
+) -> int:
     if audit.status is AuditStatus.CANCELLED:
         return EXIT_CANCELLED
     if audit.status is not AuditStatus.COMPLETED:
+        return EXIT_FAILURE
+    if audit.coverage is None or audit.coverage.executed == 0 or audit.coverage.ratio < min_coverage:
         return EXIT_FAILURE
     if fail_on is not None and any(finding.severity.rank >= fail_on.rank for finding in audit.findings):
         return EXIT_FINDINGS
@@ -334,6 +340,9 @@ def print_summary(audit: Audit, report: ReportDocument, written: list[Path]) -> 
             f"  [{finding.severity.value.upper():<13}] {finding.test_id} {finding.title} "
             f"({finding.confidence.value}) - {finding.affected_component}"
         )
+    for result in audit.results:
+        if result.outcome is TestOutcome.ERROR:
+            typer.secho(f"  not tested: {result.test_id} {result.detail}", fg=typer.colors.YELLOW)
     if report.comparison is not None:
         comparison = report.comparison
         typer.echo(

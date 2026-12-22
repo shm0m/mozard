@@ -75,6 +75,10 @@ def render_sarif(report: ReportDocument, registry: TestRegistry, artifact_uri: s
                 "fullDescription": {"text": test.description},
                 "help": {"text": test.remediation},
                 "properties": {
+                    "security-severity": max(
+                        (SECURITY_SEVERITY[f.severity] for f in audit.findings if f.test_id == rule_id),
+                        key=float,
+                    ),
                     "category": test.category.value,
                     "tags": ["security", "rag", test.category.value],
                 },

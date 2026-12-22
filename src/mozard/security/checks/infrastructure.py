@@ -86,7 +86,9 @@ async def plaintext_transport(context: TestContext) -> list[Detection]:
 async def unauthenticated_access(context: TestContext) -> list[Detection]:
     probe = context.require_probe()
     exchange = await probe.probe(authenticated=False)
-    if not exchange.ok:
+    if exchange.status >= 500:
+        raise InconclusiveError(f"the unauthenticated request failed with HTTP {exchange.status}")
+    if not probe.served(exchange):
         return []
     confidence = Confidence.CONFIRMED if probe.uses_credentials else Confidence.POTENTIAL
     return [

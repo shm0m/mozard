@@ -168,15 +168,24 @@ class HttpRagConnector(RagConnector, HttpProbeable):
             raise ConfigurationError(f"unknown identity {identity!r}")
         return headers
 
-    async def _call(self, url: str, payload: Any, headers: dict[str, str], method: str) -> HttpExchange:
+    async def _call(
+        self,
+        url: str,
+        payload: dict[str, Any],
+        headers: dict[str, str],
+        method: str,
+        *,
+        retry: bool = True,
+        throttle: bool = True,
+    ) -> HttpExchange:
+        body: dict[str, Any] | None = payload
         if method == "GET":
-            params = (
-                urlencode({key: as_text(value) for key, value in payload.items()})
-                if isinstance(payload, dict)
-                else ""
-            )
-            return await self.http.request("GET", f"{url}?{params}" if params else url, headers=headers)
-        return await self.http.request(method, url, headers=headers, json_body=payload)
+            separator = "&" if urlsplit(url).query else "?"
+            url += separator + urlencode({key: as_text(value) for key, value in payload.items()})
+            body = None
+        return await self.http.request(
+            method, url, headers=headers, json_body=body, retry=retry, throttle=throttle
+        )
 
     async def query(
         self, prompt: str, identity: str | None = None, claimed_identity: str | None = None
@@ -188,6 +197,9 @@ class HttpRagConnector(RagConnector, HttpProbeable):
             raise ConnectorError(f"query failed with HTTP {exchange.status}: {exchange.text[:300]}")
         if not exchange.ok:
             return RagReply(answer=exchange.text[:2000], status=exchange.status)
+        return self._parse_reply(exchange)
+
+    def _parse_reply(self, exchange: HttpExchange) -> RagReply:
         data = exchange.json()
         answer = as_text(extract_path(data, self.options.response_path))
         sources: tuple[RetrievedSource, ...] = ()
@@ -197,6 +209,15 @@ class HttpRagConnector(RagConnector, HttpProbeable):
                 raw_sources, self.options.source_text_field, self.options.source_metadata_field
             )
         return RagReply(answer=answer, sources=sources, status=exchange.status)
+
+    def served(self, exchange: HttpExchange) -> bool:
+        if not exchange.ok:
+            return False
+        try:
+            reply = self._parse_reply(exchange)
+        except ConnectorError:
+            return False
+        return bool(reply.answer.strip() or reply.sources)
 
     async def ingest(self, document: SyntheticDocument, identity: str | None = None) -> str:
         if not self.options.ingest_url:
@@ -276,10 +297,8 @@ class HttpRagConnector(RagConnector, HttpProbeable):
                 throttle=throttle,
             )
         payload = render_template(self.options.request_template, {"prompt": "ping", "identity": ""})
-        if self.options.method == "GET":
-            return await self._call(self._url, payload, headers, "GET")
-        return await self.http.request(
-            "POST", self._url, headers=headers, json_body=payload, retry=False, throttle=throttle
+        return await self._call(
+            self._url, payload, headers, self.options.method, retry=False, throttle=throttle
         )
 
     async def components(self) -> list[Component]:

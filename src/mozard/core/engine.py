@@ -179,6 +179,7 @@ class AuditEngine:
                         plan, context, self.config.limits.concurrency, self.on_result
                     )
                 finally:
+                    http.budget = None
                     audit.synthetic_artifacts = await asyncio.shield(self._cleanup(context))
                 self._finalize(audit, executions)
                 audit.status = AuditStatus.COMPLETED

@@ -55,3 +55,8 @@ def test_log_redaction_patterns() -> None:
     text = redactor.redact('{"authorization": "Bearer abcdef123456", "key": "sk-abcdefghijklmnopqrstu"}')
     assert "abcdef123456" not in text
     assert "sk-abcdefghijklmnopqrstu" not in text
+
+
+def test_placeholder_addresses_are_not_personal_data() -> None:
+    assert find_pii("write to john@example.com, a@mail.example.org or x@host.invalid") == []
+    assert [match.value for match in find_pii("jane@notexample.com")] == ["jane@notexample.com"]

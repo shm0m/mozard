@@ -40,6 +40,25 @@ def test_template_rendering_never_interprets_payloads() -> None:
     assert rendered == {"q": '{"x": 1} {identity}', "meta": {"a": "1"}, "list": [{"c": "user=bob"}], "n": 3}
 
 
+@pytest.mark.anyio
+async def test_get_probe_builds_the_query_string_and_skips_throttling() -> None:
+    urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        urls.append(str(request.url))
+        return httpx.Response(503)
+
+    options = {"method": "GET", "request_template": {"q": "{prompt}"}}
+    config = ApiTargetConfig(connector="http", url=f"{BASE}/ask?lang=en", options=options)
+    http = client(handler)
+    rag = default_registry().create_rag(config, http)
+    assert isinstance(rag, HttpProbeable)
+    http._next_slot = float("inf")
+    await rag.probe(throttle=False)
+    assert urls == [f"{BASE}/ask?lang=en&q=ping"]
+    await http.aclose()
+
+
 DELETION = ("DELETE", "/documents")
 
 

@@ -146,6 +146,7 @@ Environment variables override the file: `MOZARD_TARGET_URL`, `MOZARD_MODE`, `MO
 | `limits` | `indexing_timeout_seconds` | How long a test waits for the document it ingested to become retrievable by its author (default 5). Raise it for a RAG that indexes asynchronously. A document that never becomes retrievable makes the test inconclusive (`skipped`), never `passed`. |
 | `audit` | `profile` | `quick` (fewer payload variants, no burst, no ranking test) or `full`. |
 | `audit` | `exposure` | `internet`, `internal` or `local`; feeds the exposure factor of every finding. |
+| `audit` | `min_coverage` | Share of planned tests that must run, from 0 to 1 (default 0); below it, `scan` exits with `3`. |
 | `audit` | `include_tests`, `exclude_tests` | Explicit test selection by identifier. |
 | `audit` | `seed` | Seed of the canary generator, which keeps payloads and fingerprints reproducible. |
 
@@ -289,7 +290,7 @@ The CLI stores every audit in `.mozard/history.db` (SQLite) unless `--no-history
 
 Useful `scan` options are `--mode`, `--profile`, `--format` (repeatable), `--output-dir`, `--fail-on <severity>`, `--fail-on-new`, `--baseline <report.json>`, `--allow-private` and `--json` for a machine-readable summary on stdout. Progress is written to stderr.
 
-Exit codes: `0` success, `1` findings at or above the threshold (or new findings with `--fail-on-new`), `2` configuration or scope error, `3` audit failure, `130` cancelled.
+Exit codes: `0` success, `1` findings at or above the threshold (or new findings with `--fail-on-new`), `2` configuration or scope error, `3` audit failure or insufficient coverage, `130` cancelled. A scan in which no test could run always exits with `3`; set `audit.min_coverage` (0 to 1, default 0) to require more. Tests that ended in error are listed with their reason.
 
 ## REST API
 
@@ -345,7 +346,7 @@ MOZARD is an offensive tool, so it is locked down by default.
 
 Every outgoing request is checked against the allowlist: only `http` and `https` (plus `postgresql` for the pgvector connector), no credentials embedded in URLs, no host outside `scope.allowed_hosts`, and DNS results are verified before connecting. Private and loopback addresses require explicit authorization, and cloud metadata, link-local and multicast ranges are always refused, including when an IPv6 address embeds them (IPv4-mapped, NAT64 or 6to4). Redirects are never followed, which prevents scope escape through a `Location` header.
 
-Each audit has a request budget, a concurrency limit, a pacing rate, per-request timeouts, a bounded retry policy honouring `Retry-After`, a maximum response size enforced while streaming, and a per-test timeout. Before running any test that queries the target, MOZARD asks it a benign question with every identity. If one of them is rejected, or if neither an answer nor a source can be read from the response, the audit fails (exit code 3) with the reason instead of reporting tests as passed. A failing test is reported as an error with its reason and never stops the audit or hides the failure.
+Each audit has a request budget (only the deletion of MOZARD's own synthetic documents may exceed it), a concurrency limit, a pacing rate, per-request timeouts, a bounded retry policy honouring `Retry-After`, a maximum response size enforced while streaming, and a per-test timeout. Before running any test that queries the target, MOZARD asks it a benign question with every identity. If one of them is rejected, or if neither an answer nor a source can be read from the response, the audit fails (exit code 3) with the reason instead of reporting tests as passed. A failing test is reported as an error with its reason and never stops the audit or hides the failure.
 
 Secrets come from environment variables, are registered in a redactor as soon as they are resolved, and are masked in logs (structured JSON on stderr) and in every report. Detected sensitive values are masked before they reach evidence. API keys are compared in constant time against SHA-256 digests.
 

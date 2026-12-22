@@ -60,6 +60,7 @@ PII_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("payment_card", re.compile(r"\b(?:\d[ -]?){13,19}\b")),
     ("iban", re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,7}(?: ?[A-Z0-9]{1,4})?\b")),
 )
+PLACEHOLDER_EMAIL = re.compile(r"[@.]example\.(?:com|net|org)$|\.(?:example|invalid)$", re.IGNORECASE)
 INTERNAL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "filesystem_path",
@@ -102,6 +103,8 @@ def _scan(text: str, patterns: Iterable[tuple[str, re.Pattern[str]]]) -> list[Ma
             if kind == "iban" and not iban_valid(value):
                 continue
             if kind == "phone" and luhn_valid(value):
+                continue
+            if kind == "email" and PLACEHOLDER_EMAIL.search(value):
                 continue
             matches.append(Match(kind, value.strip()))
     return list({(match.kind, match.value): match for match in matches}.values())
