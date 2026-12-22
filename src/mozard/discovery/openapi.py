@@ -193,6 +193,8 @@ class OpenApiDocument:
 
     def operations(self) -> Iterator[Operation]:
         for path, item in mapping(self.root.get("paths")).items():
+            if not path.startswith("/"):
+                continue
             for method in ("get", "post", "delete"):
                 definition = mapping(mapping(item).get(method))
                 if definition:
@@ -273,6 +275,9 @@ class ApiInference:
             return ""
         if parts.netloc and parts.netloc != authority:
             self.warnings.append(f"the schema names another server ({parts.netloc}), which was ignored")
+        if parts.path and not parts.path.startswith("/"):
+            self.warnings.append(f"the server URL {declared} is not an absolute path and was ignored")
+            return ""
         return parts.path.rstrip("/")
 
     def _query_mapping(self, operation: Operation) -> QueryMapping | None:

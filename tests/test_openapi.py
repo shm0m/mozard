@@ -196,6 +196,20 @@ def test_schema_cannot_redirect_the_audit_to_another_host() -> None:
     assert any("elsewhere.example" in warning for warning in inferred.warnings)
 
 
+@pytest.mark.parametrize("server", ["@elsewhere.example/api", ".elsewhere.example", "elsewhere.example"])
+def test_relative_server_cannot_extend_the_target_host(server: str) -> None:
+    schema = chat_schema()
+    schema["servers"] = [{"url": server}]
+    assert infer_api(schema, ORIGIN, with_identities=False).url == f"{ORIGIN}/chat"
+
+
+def test_operation_path_cannot_extend_the_target_host() -> None:
+    schema = chat_schema()
+    schema["paths"] = {"@elsewhere.example/chat": schema["paths"]["/chat"]}
+    with pytest.raises(ConfigurationError, match="looks like a RAG query"):
+        infer_api(schema, ORIGIN, with_identities=False)
+
+
 @pytest.mark.parametrize(
     ("document", "target", "message"),
     [
