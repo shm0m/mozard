@@ -63,18 +63,19 @@ def demo_transport(vulnerabilities: frozenset[str] = VULNERABILITIES) -> httpx.A
 
 
 @contextmanager
-def serving(app: FastAPI) -> Iterator[str]:
+def serving(app: FastAPI, **options: Any) -> Iterator[str]:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error", **options))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     deadline = time.monotonic() + 10
     while not server.started and time.monotonic() < deadline:
         time.sleep(0.05)
     try:
-        yield f"http://127.0.0.1:{port}"
+        scheme = "https" if options else "http"
+        yield f"{scheme}://127.0.0.1:{port}"
     finally:
         server.should_exit = True
         thread.join(timeout=5)
@@ -107,4 +108,10 @@ def demo_config(vector_stores: list[dict[str, Any]] | None = None, **audit: Any)
             "limits": {"requests_per_second": 1000, "concurrency": 4},
             "audit": {"mode": "blackbox", "profile": "full", **audit},
         }
+    )
+
+
+def demo_at(origin: str) -> MozardConfig:
+    return MozardConfig.model_validate_json(
+        demo_config().model_dump_json(exclude_unset=True).replace(DEMO_URL, origin)
     )

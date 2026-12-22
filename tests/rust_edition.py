@@ -29,7 +29,7 @@ needs_rust = pytest.mark.skipif(not RUST, reason="MOZARD_RUST_BINARY is not set"
 
 def run(edition: str, *arguments: str, folder: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [EDITIONS[edition], *arguments], cwd=folder, capture_output=True, text=True, timeout=600, check=False
+        [EDITIONS[edition], *arguments], cwd=folder, capture_output=True, text=True, timeout=1500, check=False
     )
 
 

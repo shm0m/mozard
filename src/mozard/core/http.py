@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import ssl
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
@@ -22,6 +23,7 @@ from mozard.core.logging import log_event
 from mozard.core.scope import ScopeGuard
 
 logger = logging.getLogger("mozard.http")
+PRIVATE_AUTHORITY_HINT = "to trust a private certificate authority, set SSL_CERT_FILE to its PEM file"
 RETRYABLE_STATUSES = frozenset({429, 502, 503, 504})
 MAX_RETRY_AFTER_SECONDS = 10.0
 
@@ -84,6 +86,15 @@ class PinnedNetworkBackend(httpcore.AsyncNetworkBackend):
 
     async def sleep(self, seconds: float) -> None:
         await self.backend.sleep(seconds)
+
+
+def failure_reason(error: httpx.HTTPError) -> str:
+    cause: BaseException | None = error
+    while cause is not None:
+        if isinstance(cause, ssl.SSLCertVerificationError):
+            return f"TLS certificate refused ({cause.verify_message}); {PRIVATE_AUTHORITY_HINT}"
+        cause = cause.__cause__ or cause.__context__
+    return type(error).__name__
 
 
 class PinnedTransport(httpx.AsyncHTTPTransport):
@@ -156,7 +167,7 @@ class GuardedHttpClient:
                     exchange = await self._send(method, url, headers, json_body, content)
             except httpx.HTTPError as error:
                 if attempt == attempts:
-                    raise ConnectorError(f"{method} {url} failed: {type(error).__name__}") from None
+                    raise ConnectorError(f"{method} {url} failed: {failure_reason(error)}") from None
                 await asyncio.sleep(0.2 * 2**attempt)
                 continue
             log_event(logger, logging.DEBUG, "http exchange", method=method, url=url, status=exchange.status)

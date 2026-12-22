@@ -18,7 +18,7 @@ from app import VULNERABILITIES, create_app
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
-from conftest import DEMO_URL, demo_config, serving
+from conftest import demo_at, serving
 from mozard.core.config import MozardConfig, load_config, parse_config
 from rust_edition import EDITIONS, assert_same_audit, needs_rust, run, scan, write_config
 from test_connectors import (
@@ -35,12 +35,6 @@ pytestmark = needs_rust
 AUDITOR = "auditor-key-0123456789abcdef"
 VIEWER = "viewer-key-0123456789abcdefgh"
 PINECONE_HOST = b"kb-abc123.svc.aped-4627-b74a.pinecone.io"
-
-
-def demo_at(origin: str) -> MozardConfig:
-    return MozardConfig.model_validate_json(
-        demo_config().model_dump_json(exclude_unset=True).replace(DEMO_URL, origin)
-    )
 
 
 @pytest.mark.parametrize("vulnerabilities", [VULNERABILITIES, frozenset()], ids=["vulnerable", "hardened"])
@@ -465,3 +459,46 @@ def test_interruption_removes_synthetic_documents(edition: str, tmp_path: Path) 
     assert seen
     ingested = sum(method == "POST" for method, _ in seen)
     assert sum(method == "DELETE" for method, _ in seen) == ingested
+
+
+def certificate(folder: Path, name: str, *arguments: str) -> tuple[Path, Path]:
+    key, pem = folder / f"{name}.key", folder / f"{name}.pem"
+    command = [
+        "openssl",
+        "req",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-days",
+        "2",
+        "-subj",
+        f"/CN={name}",
+    ]
+    subprocess.run(
+        [*command, "-keyout", str(key), "-out", str(pem), *arguments], check=True, capture_output=True
+    )
+    return key, pem
+
+
+@pytest.mark.parametrize("edition", EDITIONS)
+def test_private_certificate_authorities(
+    edition: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    authority_key, authority = certificate(tmp_path, "authority", "-addext", "keyUsage=critical,keyCertSign")
+    key, pem = certificate(
+        tmp_path,
+        "localhost",
+        *("-CA", str(authority), "-CAkey", str(authority_key)),
+        *("-addext", "subjectAltName=DNS:localhost", "-addext", "basicConstraints=critical,CA:FALSE"),
+    )
+    with serving(create_app(frozenset()), ssl_keyfile=str(key), ssl_certfile=str(pem)) as origin:
+        target = f"{origin.replace('127.0.0.1', 'localhost')}/query"
+        refused = run(edition, "discover", "--target", target, "--json", folder=tmp_path)
+        assert "TLS certificate refused" in refused.stdout
+        assert "SSL_CERT_FILE" in refused.stdout
+        monkeypatch.setenv("SSL_CERT_FILE", str(authority))
+        trusted = run(edition, "discover", "--target", target, "--json", folder=tmp_path)
+    assert "TLS certificate refused" not in trusted.stdout
+    assert '"probe_status": "401"' in trusted.stdout

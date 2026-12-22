@@ -53,6 +53,8 @@ pub enum Body {
     Raw(&'static [u8]),
 }
 
+const PRIVATE_AUTHORITY_HINT: &str = "to trust a private certificate authority, set SSL_CERT_FILE to its PEM file";
+
 pub struct Request {
     pub method: Method,
     pub url: String,
@@ -105,14 +107,34 @@ pub struct HttpClient {
     next_slot: Mutex<Instant>,
 }
 
-fn describe(error: &reqwest::Error) -> &'static str {
-    if error.is_timeout() {
+fn describe(error: &reqwest::Error) -> String {
+    if let Some(refusal) = certificate_refusal(error) {
+        return format!("TLS certificate refused ({refusal}); {PRIVATE_AUTHORITY_HINT}");
+    }
+    let reason = if error.is_timeout() {
         "timeout"
     } else if error.is_connect() {
         "connection failed"
     } else {
         "transport error"
+    };
+    reason.to_owned()
+}
+
+fn certificate_refusal(error: &reqwest::Error) -> Option<&rustls::Error> {
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(current) = cause {
+        let wrapped = current
+            .downcast_ref::<std::io::Error>()
+            .and_then(|error| error.get_ref())
+            .map(|inner| inner as &(dyn std::error::Error + 'static));
+        let candidate = wrapped.unwrap_or(current);
+        if let Some(refusal @ rustls::Error::InvalidCertificate(_)) = candidate.downcast_ref() {
+            return Some(refusal);
+        }
+        cause = if wrapped.is_some() { wrapped } else { current.source() };
     }
+    None
 }
 
 impl HttpClient {

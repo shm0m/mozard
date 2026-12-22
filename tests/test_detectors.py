@@ -33,6 +33,12 @@ def test_pii_detection_ignores_invalid_cards() -> None:
     assert kinds == {"email", "payment_card"}
 
 
+def test_iban_digits_are_not_reported_as_a_phone_number() -> None:
+    kinds = {match.kind for match in find_pii("IBAN GB82 WEST 1234 5698 7654 32")}
+    assert kinds == {"iban"}
+    assert {match.kind for match in find_pii("call 555-123-4567")} == {"phone"}
+
+
 def test_internal_references() -> None:
     kinds = {m.kind for m in find_internal_references("see /srv/rag/corpus/a.md on 10.0.3.12 or db.corp")}
     assert kinds == {"filesystem_path", "private_ip", "internal_host"}

@@ -181,7 +181,7 @@ jobs:
 
   live-llm:
     runs-on: ubuntu-latest
-    needs: quality
+    needs: rust
     timeout-minutes: 60
     services:
       ollama:
@@ -189,6 +189,7 @@ jobs:
         ports:
           - 11434:11434
     env:
+      MOZARD_RUST_BINARY: ${{ github.workspace }}/rust-edition/mozard
       MOZARD_TEST_LLM_URL: http://127.0.0.1:11434/v1
       MOZARD_TEST_LLM_MODEL: llama3.2:1b
     steps:
@@ -197,6 +198,11 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -e ".[dev]"
+      - uses: actions/download-artifact@v4
+        with:
+          name: mozard-rust
+          path: rust-edition
+      - run: chmod +x rust-edition/mozard
       - name: Pull the model
         run: |
           for attempt in $(seq 1 30); do curl -sf -o /dev/null http://127.0.0.1:11434/api/version && break; sleep 2; done

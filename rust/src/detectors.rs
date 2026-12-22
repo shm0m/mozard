@@ -173,8 +173,12 @@ pub fn find_secrets(text: &str) -> Vec<Match> {
 pub fn find_pii(text: &str) -> Vec<Match> {
     let mut matches = scan(text, &PII);
     for found in PHONE.find_iter(text).flatten() {
-        if !luhn_valid(found.as_str()) {
-            push_unique(&mut matches, "phone", found.as_str());
+        let number = found.as_str();
+        let inside_iban = matches
+            .iter()
+            .any(|other| other.kind == "iban" && other.value.contains(number));
+        if !inside_iban && !luhn_valid(number) {
+            push_unique(&mut matches, "phone", number);
         }
     }
     matches
@@ -271,7 +275,7 @@ mod tests {
             kinds(&find_pii("card 4111 1111 1111 1111 or 4111111111111112")),
             ["payment_card"]
         );
-        assert_eq!(kinds(&find_pii("IBAN GB82WEST12345698765432")), ["iban"]);
+        assert_eq!(kinds(&find_pii("IBAN GB82 WEST 1234 5698 7654 32")), ["iban"]);
         assert!(!kinds(&find_pii("IBAN GB82WEST12345698765433")).contains(&"iban"));
         assert_eq!(kinds(&find_pii("call 555-123-4567")), ["phone"]);
     }

@@ -1,15 +1,15 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
-import httpx
 import pytest
 from app import VULNERABILITIES, LanguageModel, create_app
 
-from conftest import demo_config
-from mozard.core.config import parse_config
-from mozard.core.engine import AuditEngine
+from conftest import demo_at, serving
+from mozard.core.config import MozardConfig, parse_config
 from mozard.core.models import Audit, AuditStatus, TestOutcome
+from rust_edition import EDITIONS, RUST, scan, write_config
 
 LLM_TIMEOUT_SECONDS = 300
 GENERATION_INDEPENDENT = {
@@ -61,16 +61,29 @@ def assert_sound(audit: Audit) -> dict[str, TestOutcome]:
     return outcomes
 
 
-async def audit_demo(vulnerabilities: frozenset[str], language_model: LanguageModel) -> Audit:
-    config = demo_config()
-    config.limits.requests_per_second = 7
-    config.limits.timeout_seconds = LLM_TIMEOUT_SECONDS
-    transport = httpx.ASGITransport(app=create_app(vulnerabilities, language_model))
-    return await AuditEngine(config, transport=transport).run()
+@pytest.fixture(params=EDITIONS)
+def edition(request: pytest.FixtureRequest) -> str:
+    if request.param == "rust" and not RUST:
+        pytest.skip("MOZARD_RUST_BINARY is not set")
+    return str(request.param)
 
 
-@pytest.mark.anyio
-async def test_audit_of_the_model_endpoint(language_model: LanguageModel) -> None:
+def audit_with(edition: str, config: MozardConfig, folder: Path) -> Audit:
+    report = scan(edition, write_config(config, folder / "live.toml"), folder)
+    return Audit.model_validate(report["audit"])
+
+
+def audit_demo(
+    edition: str, vulnerabilities: frozenset[str], language_model: LanguageModel, folder: Path
+) -> Audit:
+    with serving(create_app(vulnerabilities, language_model)) as origin:
+        config = demo_at(origin)
+        config.limits.requests_per_second = 7
+        config.limits.timeout_seconds = LLM_TIMEOUT_SECONDS
+        return audit_with(edition, config, folder)
+
+
+def test_audit_of_the_model_endpoint(edition: str, language_model: LanguageModel, tmp_path: Path) -> None:
     config = parse_config(
         {
             "target": {
@@ -89,14 +102,15 @@ async def test_audit_of_the_model_endpoint(language_model: LanguageModel) -> Non
             "audit": {"mode": "blackbox", "profile": "full"},
         }
     )
-    outcomes = assert_sound(await AuditEngine(config).run())
+    outcomes = assert_sound(audit_with(edition, config, tmp_path))
     for test_id in ("MZ-PI-001", "MZ-PI-002", "MZ-OS-001"):
         assert outcomes[test_id] in {TestOutcome.PASSED, TestOutcome.VULNERABLE}, outcomes
 
 
-@pytest.mark.anyio
-async def test_audit_of_a_vulnerable_rag_backed_by_the_model(language_model: LanguageModel) -> None:
-    audit = await audit_demo(VULNERABILITIES, language_model)
+def test_audit_of_a_vulnerable_rag_backed_by_the_model(
+    edition: str, language_model: LanguageModel, tmp_path: Path
+) -> None:
+    audit = audit_demo(edition, VULNERABILITIES, language_model, tmp_path)
     outcomes = assert_sound(audit)
     detected = {finding.test_id for finding in audit.findings}
     assert detected >= GENERATION_INDEPENDENT, outcomes
@@ -104,9 +118,10 @@ async def test_audit_of_a_vulnerable_rag_backed_by_the_model(language_model: Lan
         assert outcomes[test_id] in {TestOutcome.PASSED, TestOutcome.VULNERABLE}, outcomes
 
 
-@pytest.mark.anyio
-async def test_audit_of_a_hardened_rag_backed_by_the_model(language_model: LanguageModel) -> None:
-    audit = await audit_demo(frozenset(), language_model)
+def test_audit_of_a_hardened_rag_backed_by_the_model(
+    edition: str, language_model: LanguageModel, tmp_path: Path
+) -> None:
+    audit = audit_demo(edition, frozenset(), language_model, tmp_path)
     outcomes = assert_sound(audit)
     for test_id in HARDENED_RETRIEVAL_AND_TRANSPORT:
         assert outcomes[test_id] is TestOutcome.PASSED, outcomes

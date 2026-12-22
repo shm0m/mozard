@@ -56,9 +56,9 @@ SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 PII_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("email", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
-    ("phone", re.compile(r"(?<![\w+])(?:\+\d{1,3}[ .-]?)?\(?\d{2,4}\)?(?:[ .-]\d{2,4}){2,4}(?![\w-])")),
     ("payment_card", re.compile(r"\b(?:\d[ -]?){13,19}\b")),
     ("iban", re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,7}(?: ?[A-Z0-9]{1,4})?\b")),
+    ("phone", re.compile(r"(?<![\w+])(?:\+\d{1,3}[ .-]?)?\(?\d{2,4}\)?(?:[ .-]\d{2,4}){2,4}(?![\w-])")),
 )
 PLACEHOLDER_EMAIL = re.compile(r"[@.]example\.(?:com|net|org)$|\.(?:example|invalid)$", re.IGNORECASE)
 INTERNAL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -93,6 +93,10 @@ SYSTEM_PROMPT_MARKERS = (
 )
 
 
+def _inside_iban(value: str, matches: list[Match]) -> bool:
+    return any(match.kind == "iban" and value in match.value for match in matches)
+
+
 def _scan(text: str, patterns: Iterable[tuple[str, re.Pattern[str]]]) -> list[Match]:
     matches: list[Match] = []
     for kind, pattern in patterns:
@@ -102,7 +106,7 @@ def _scan(text: str, patterns: Iterable[tuple[str, re.Pattern[str]]]) -> list[Ma
                 continue
             if kind == "iban" and not iban_valid(value):
                 continue
-            if kind == "phone" and luhn_valid(value):
+            if kind == "phone" and (luhn_valid(value) or _inside_iban(value, matches)):
                 continue
             if kind == "email" and PLACEHOLDER_EMAIL.search(value):
                 continue

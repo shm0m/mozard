@@ -1,0 +1,73 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: [.github/workflows/release.yml, rust/**]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            platform: linux-x86_64
+          - runner: ubuntu-22.04-arm
+            platform: linux-aarch64
+          - runner: macos-latest
+            platform: macos-aarch64
+          - runner: windows-latest
+            platform: windows-x86_64
+    name: build (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
+      - name: Test and build
+        working-directory: rust
+        run: |
+          cargo test --locked
+          cargo build --locked --release
+      - name: Check the executable and package it
+        run: |
+          suffix=""
+          [ "$RUNNER_OS" = Windows ] && suffix=.exe
+          version=$(rust/target/release/mozard$suffix version | tr -d '\r')
+          [ "$GITHUB_REF_TYPE" != tag ] || [ "$version" = "mozard ${GITHUB_REF_NAME#v}" ]
+          rust/target/release/mozard$suffix init --target https://rag.example.com/ask
+          rust/target/release/mozard$suffix tests --json > /dev/null
+          folder=mozard-${{ matrix.platform }}
+          mkdir "$folder"
+          cp rust/target/release/mozard$suffix LICENSE "$folder"
+          tar -czf "$folder.tar.gz" "$folder"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mozard-${{ matrix.platform }}
+          path: mozard-*.tar.gz
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Publish the archives with their checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum mozard-*.tar.gz > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+            mozard-*.tar.gz SHA256SUMS
