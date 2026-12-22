@@ -124,6 +124,9 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        interrupted = await asyncio.to_thread(repository.fail_interrupted)
+        if interrupted:
+            log_event(logger, logging.WARNING, "interrupted audits marked as failed", count=interrupted)
         service_holder["service"] = AuditService(api_settings, repository, connectors, tests, transport)
         yield
         await service_holder["service"].shutdown()

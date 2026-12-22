@@ -15,6 +15,7 @@ from typer.testing import CliRunner
 from mozard import __version__
 from mozard.cli.main import app
 from mozard.core.config import load_config
+from mozard.core.models import Audit
 
 runner = CliRunner()
 
@@ -82,6 +83,26 @@ def test_init_from_openapi_document(live_target: str, tmp_path: Path) -> None:
     unusable = runner.invoke(app, ["init", "--openapi", document_url, "--force"])
     assert unusable.exit_code == 2
     assert "no operation of this schema looks like a RAG query" in unusable.output
+
+
+def test_unusable_baseline_and_database_are_refused_before_scanning(tmp_path: Path) -> None:
+    failed = Audit(target_name="x", mode="blackbox", profile="quick", status="failed", error="HTTP 401")
+    (tmp_path / "failed.json").write_text(failed.model_dump_json())
+    target = ["scan", "--target", "http://127.0.0.1:1/query"]
+    result = runner.invoke(app, [*target, "--baseline", "failed.json"])
+    assert result.exit_code == 2
+    assert "did not complete" in result.output
+    result = runner.invoke(app, [*target, "--db", "sqlite:////nonexistent/history.db"])
+    assert result.exit_code == 2
+    assert "cannot open the audit database" in result.output
+
+
+def test_fail_on_new_compares_with_stored_history(live_target: str) -> None:
+    command = ["scan", "--target", live_target, "--fail-on-new", "--json"]
+    first = runner.invoke(app, command)
+    assert "no previous audit to compare with" in first.stderr
+    second = json.loads(runner.invoke(app, command).stdout)
+    assert second["new_findings"] == []
 
 
 def test_scan_blackbox_with_reports_and_history(live_target: str, tmp_path: Path) -> None:

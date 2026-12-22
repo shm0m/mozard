@@ -5,7 +5,7 @@ import logging
 
 import httpx
 
-from mozard.api.security import host_authorized
+from mozard.api.security import RateLimitedError, host_authorized
 from mozard.api.settings import ApiSettings
 from mozard.connectors.registry import ConnectorRegistry
 from mozard.core.config import AuthConfig, MozardConfig
@@ -67,6 +67,8 @@ class AuditService:
 
     async def submit(self, config: MozardConfig) -> Audit:
         self._validate(config)
+        if len(self._tasks) >= self.settings.max_queued_audits:
+            raise RateLimitedError("too many audits are already queued")
         engine = AuditEngine(
             config, connectors=self.connectors, tests=self.tests, transport=self.transport, allow_sdk=False
         )

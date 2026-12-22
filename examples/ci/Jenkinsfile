@@ -1,5 +1,6 @@
 pipeline {
   agent { docker { image 'python:3.12-slim' } }
+  options { disableConcurrentBuilds() }
   environment {
     RAG_TENANT_A_TOKEN = credentials('rag-tenant-a-token')
     RAG_TENANT_B_TOKEN = credentials('rag-tenant-b-token')
@@ -10,7 +11,7 @@ pipeline {
     }
     stage('Audit') {
       steps {
-        sh '~/.local/bin/mozard scan --config mozard.toml --profile full --fail-on high --format sarif --format html --format json --no-history'
+        sh '~/.local/bin/mozard scan --config mozard.toml --profile full --fail-on high --fail-on-new --format sarif --format html --format json'
       }
     }
   }

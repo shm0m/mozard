@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from mozard.core.config import AuthConfig, ScopeConfig, load_config, parse_config
+from mozard.core.config import ApiTargetConfig, AuthConfig, ScopeConfig, load_config, parse_config
 from mozard.core.errors import ConfigurationError
 from mozard.core.logging import redactor
 from mozard.core.models import AuditMode, Profile
@@ -55,6 +55,11 @@ def test_missing_secret_environment_variable(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.delenv("MISSING_TOKEN", raising=False)
     with pytest.raises(ConfigurationError, match="MISSING_TOKEN"):
         AuthConfig(type="bearer", token_env="MISSING_TOKEN").headers()
+
+
+def test_secret_header_values_are_registered_for_redaction() -> None:
+    ApiTargetConfig(url="https://x", headers={"X-Gateway-Key": "gw-5f2c81", "Accept": "text/special"})
+    assert redactor.redact("sent gw-5f2c81 as text/special") == "sent [REDACTED] as text/special"
 
 
 def test_resolved_secret_is_registered_for_redaction(monkeypatch: pytest.MonkeyPatch) -> None:

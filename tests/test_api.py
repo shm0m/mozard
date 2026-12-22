@@ -12,6 +12,8 @@ from conftest import DEMO_URL, demo_transport
 from mozard.api.app import create_app
 from mozard.api.settings import ApiSettings, parse_api_keys
 from mozard.core.errors import ConfigurationError
+from mozard.core.models import Audit
+from mozard.persistence.repository import AuditRepository
 
 AUDITOR = "auditor-key-0123456789abcdef"
 VIEWER = "viewer-key-0123456789abcdefgh"
@@ -179,6 +181,39 @@ def test_cancel_running_audit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
         cancelled = client.post(f"/api/v1/audits/{audit_id}/cancel", headers=headers())
         assert cancelled.status_code == 202
         assert cancelled.json()["status"] == "cancelled"
+
+
+def test_restart_fails_interrupted_audits(tmp_path: Path) -> None:
+    url = f"sqlite:///{tmp_path / 'restart.db'}"
+    interrupted = Audit(target_name="x", mode="blackbox", profile="quick", status="running")
+    AuditRepository(url).save(interrupted)
+    settings = ApiSettings(parse_api_keys(f"viewer:{VIEWER}"), ("127.0.0.1",), database_url=url)
+    with TestClient(create_app(settings)) as client:
+        audit = client.get(f"/api/v1/audits/{interrupted.id}", headers=headers(VIEWER)).json()
+    assert audit["status"] == "failed"
+    assert "interrupted" in audit["error"]
+
+
+def test_full_queue_is_refused(tmp_path: Path) -> None:
+    settings = ApiSettings(
+        parse_api_keys(f"auditor:{AUDITOR}"),
+        ("127.0.0.1",),
+        database_url=f"sqlite:///{tmp_path / 'queue.db'}",
+        max_queued_audits=0,
+    )
+    with TestClient(create_app(settings, transport=demo_transport())) as client:
+        response = client.post("/api/v1/audits", json=audit_request(), headers=headers())
+    assert response.status_code == 429
+    assert "queued" in response.json()["error"]["message"]
+
+
+@pytest.mark.parametrize("value", ["many", "0", "-1", ""])
+def test_numeric_settings_are_validated(value: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MOZARD_API_KEYS", f"viewer:{VIEWER}")
+    monkeypatch.setenv("MOZARD_ALLOWED_TARGETS", "127.0.0.1")
+    monkeypatch.setenv("MOZARD_RATE_LIMIT_PER_MINUTE", value)
+    with pytest.raises(ConfigurationError, match="positive integer"):
+        ApiSettings.from_env()
 
 
 def test_settings_require_keys_and_targets(monkeypatch: pytest.MonkeyPatch) -> None:

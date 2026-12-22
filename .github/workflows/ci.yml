@@ -239,11 +239,24 @@ jobs:
         run: |
           DEMO_VULNERABILITIES=all uvicorn app:app --app-dir examples/demo_rag --port 8000 &
           sleep 3
-      - name: Audit it
-        run: mozard scan --config examples/configs/demo-blackbox.toml --format sarif --format html --no-history || test $? -eq 1
+      - uses: actions/cache/restore@v4
+        id: history
+        with:
+          path: .mozard
+          key: mozard-history-${{ github.run_id }}
+          restore-keys: mozard-history-
+      - name: Audit it and compare with the previous run
+        run: |
+          set -o pipefail
+          mozard scan --config examples/configs/demo-blackbox.toml --format sarif --format html | tee audit.txt || test ${PIPESTATUS[0]} -eq 1
+          test -z "${{ steps.history.outputs.cache-matched-key }}" || grep "^Compared with" audit.txt
         env:
           DEMO_ALICE_TOKEN: alice-token
           DEMO_BOB_TOKEN: bob-token
+      - uses: actions/cache/save@v4
+        with:
+          path: .mozard
+          key: mozard-history-${{ github.run_id }}-${{ github.run_attempt }}
       - uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: mozard-reports

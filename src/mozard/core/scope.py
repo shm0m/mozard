@@ -17,17 +17,27 @@ ALWAYS_BLOCKED = (
     ipaddress.ip_network("169.254.0.0/16"),
     ipaddress.ip_network("fe80::/10"),
     ipaddress.ip_network("100.100.100.200/32"),
+    ipaddress.ip_network("192.0.0.192/32"),
     ipaddress.ip_network("fd00:ec2::254/128"),
     ipaddress.ip_network("0.0.0.0/8"),
     ipaddress.ip_network("224.0.0.0/4"),
     ipaddress.ip_network("ff00::/8"),
 )
+NAT64_PREFIX = ipaddress.ip_network("64:ff9b::/96")
 LOOPBACK_NAMES = frozenset({"localhost", "localhost.localdomain"})
 HOSTNAME = re.compile(r"(?=.{1,253}$)[a-z0-9_]([a-z0-9_-]{0,62})(\.[a-z0-9_]([a-z0-9_-]{0,62}))*")
 
 
-def is_non_public(address: IpAddress) -> bool:
-    return address.is_private or address.is_loopback or address.is_reserved or address.is_unspecified
+def destinations(address: IpAddress) -> tuple[IpAddress, ...]:
+    if isinstance(address, ipaddress.IPv4Address):
+        return (address,)
+    if address.ipv4_mapped is not None:
+        return (address.ipv4_mapped,)
+    if address.sixtofour is not None:
+        return (address, address.sixtofour)
+    if address in NAT64_PREFIX:
+        return (address, ipaddress.IPv4Address(int(address) & 0xFFFFFFFF))
+    return (address,)
 
 
 def is_loopback_host(host: str) -> bool:
@@ -126,11 +136,12 @@ class ScopeGuard:
         return addresses
 
     def _check_address(self, host: str, address: IpAddress) -> None:
-        if any(address in network for network in ALWAYS_BLOCKED):
+        reached = destinations(address)
+        if any(destination in network for destination in reached for network in ALWAYS_BLOCKED):
             raise ScopeViolationError(
                 f"{host} resolves to {address}, a forbidden metadata or link-local range"
             )
-        if not is_non_public(address):
+        if all(destination.is_global for destination in reached):
             return
         explicitly_allowed = any(rule.matches_address(address) for rule in self.rules)
         if not (self.allow_private_networks or explicitly_allowed):

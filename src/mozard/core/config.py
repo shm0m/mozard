@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import tomllib
 from pathlib import Path
 from typing import Any, Literal, Self
@@ -18,6 +19,8 @@ from pydantic import (
 from mozard.core.errors import ConfigurationError
 from mozard.core.logging import redactor
 from mozard.core.models import AuditMode, Level, Profile, Severity
+
+SECRET_HEADER = re.compile(r"auth|key|token|secret|cookie|password", re.IGNORECASE)
 
 
 class StrictModel(BaseModel):
@@ -72,6 +75,13 @@ class ApiTargetConfig(StrictModel):
     auth: AuthConfig = Field(default_factory=AuthConfig)
     identities: list[IdentityConfig] = Field(default_factory=list)
     options: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def register_secret_headers(self) -> Self:
+        for name, value in self.headers.items():
+            if SECRET_HEADER.search(name):
+                redactor.register(value)
+        return self
 
 
 class SdkTargetConfig(StrictModel):

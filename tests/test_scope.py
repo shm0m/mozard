@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import ipaddress
+
 import pytest
 
 from mozard.core.errors import ScopeViolationError
@@ -43,6 +45,33 @@ async def test_metadata_and_link_local_always_blocked(url: str) -> None:
     guard = ScopeGuard.from_hosts(["169.254.0.0/16", "fe80::/10"], allow_private_networks=True)
     with pytest.raises(ScopeViolationError, match="forbidden"):
         await guard.check(url)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "address", ["::ffff:169.254.169.254", "64:ff9b::a9fe:a9fe", "2002:a9fe:a9fe::1", "192.0.0.192"]
+)
+async def test_metadata_address_hidden_behind_dns_is_blocked(
+    address: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def resolve(self: ScopeGuard, host: str, port: int) -> tuple[object, ...]:
+        return (ipaddress.ip_address(address),)
+
+    monkeypatch.setattr(ScopeGuard, "_resolve", resolve)
+    guard = ScopeGuard.from_hosts(["rag.example.com"], allow_private_networks=True)
+    with pytest.raises(ScopeViolationError, match="forbidden"):
+        await guard.check("https://rag.example.com/")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("address", ["100.64.0.1", "10.0.0.1", "[::ffff:10.0.0.1]", "[64:ff9b::a00:1]"])
+async def test_non_public_addresses_require_authorization(address: str) -> None:
+    host = address.strip("[]")
+    url = f"http://{address}/"
+    guard = ScopeGuard((HostRule(host),))
+    with pytest.raises(ScopeViolationError, match="non-public"):
+        await guard.check(url)
+    await ScopeGuard((HostRule(host),), allow_private_networks=True).check(url)
 
 
 def test_wildcard_matches_subdomains_only() -> None:

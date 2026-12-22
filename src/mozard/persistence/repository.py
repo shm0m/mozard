@@ -4,10 +4,11 @@ from datetime import datetime
 
 from sqlalchemy import DateTime, Integer, String, Text, create_engine, func, select
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
-from mozard.core.errors import NotFoundError
-from mozard.core.models import Audit, AuditStatus
+from mozard.core.errors import ConfigurationError, NotFoundError
+from mozard.core.models import Audit, AuditStatus, utc_now
 
 DEFAULT_DATABASE_URL = "sqlite:///mozard.db"
 
@@ -31,8 +32,11 @@ class AuditRecord(Base):
 class AuditRepository:
     def __init__(self, database_url: str = DEFAULT_DATABASE_URL) -> None:
         connect_args = {"check_same_thread": False} if database_url.startswith("sqlite") else {}
-        self.engine: Engine = create_engine(database_url, connect_args=connect_args, pool_pre_ping=True)
-        Base.metadata.create_all(self.engine)
+        try:
+            self.engine: Engine = create_engine(database_url, connect_args=connect_args, pool_pre_ping=True)
+            Base.metadata.create_all(self.engine)
+        except (SQLAlchemyError, ImportError) as error:
+            raise ConfigurationError(f"cannot open the audit database: {error}") from None
         self._sessions = sessionmaker(self.engine, expire_on_commit=False)
 
     def save(self, audit: Audit) -> None:
@@ -48,6 +52,18 @@ class AuditRepository:
                     document=audit.model_dump_json(),
                 )
             )
+
+    def fail_interrupted(self) -> int:
+        unfinished = (AuditStatus.PENDING.value, AuditStatus.RUNNING.value)
+        with Session(self.engine) as session:
+            records = session.scalars(select(AuditRecord).where(AuditRecord.status.in_(unfinished))).all()
+        for record in records:
+            audit = Audit.model_validate_json(record.document)
+            audit.status = AuditStatus.FAILED
+            audit.error = "interrupted by a server stop"
+            audit.finished_at = utc_now()
+            self.save(audit)
+        return len(records)
 
     def get(self, audit_id: str) -> Audit:
         with Session(self.engine) as session:

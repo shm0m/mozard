@@ -114,6 +114,13 @@ def load_audit_file(path: Path) -> Audit:
     return Audit.model_validate(data)
 
 
+def completed_baseline(path: Path) -> Audit:
+    audit = load_audit_file(path)
+    if audit.status is not AuditStatus.COMPLETED:
+        raise ConfigurationError(f"the baseline {path} is an audit that did not complete")
+    return audit
+
+
 def progress_printer(enabled: bool) -> Any:
     def report(execution: TestExecution) -> None:
         result = execution.result
@@ -234,6 +241,7 @@ def scan(
         settings = build_config(config, target, mode, profile, fail_on, allow_private)
         registries = Registries()
         store = repository(database, not no_history)
+        reference = completed_baseline(baseline) if baseline else None
     except MozardError as error:
         raise fail(error) from None
     engine = AuditEngine(
@@ -254,7 +262,11 @@ def scan(
         audit = asyncio.run(engine.run(audit))
     except KeyboardInterrupt:
         audit.status = AuditStatus.CANCELLED
-    previous = load_audit_file(baseline) if baseline else (store.previous_completed(audit) if store else None)
+    previous = reference or (store.previous_completed(audit) if store else None)
+    if fail_on_new and previous is None:
+        typer.secho(
+            "warning: --fail-on-new has no previous audit to compare with", fg=typer.colors.YELLOW, err=True
+        )
     if store is not None:
         store.save(audit)
     report = build_report(audit, previous, store.history(audit.target_name) if store else None)

@@ -2,17 +2,23 @@ rag-security:
   image: python:3.12-slim
   stage: test
   variables:
-    MOZARD_FAIL_ON: high
+    HISTORY_POLICY: pull
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      variables:
+        HISTORY_POLICY: pull-push
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
   before_script:
     - pip install "mozard @ git+https://github.com/shm0m/mozard"
   script:
-    - mozard scan --config mozard.toml --profile full --fail-on-new --format json --format sarif --format html --no-history $(test -f baseline.json && echo --baseline baseline.json)
-  after_script:
-    - cp mozard-reports/mozard-*[0-9a-f].json baseline.json 2>/dev/null || true
+    - mozard scan --config mozard.toml --profile full --fail-on high --fail-on-new --format json --format sarif --format html
   cache:
-    key: mozard-baseline
+    key: mozard-history
+    policy: $HISTORY_POLICY
+    when: always
+    unprotect: true
     paths:
-      - baseline.json
+      - .mozard/
   artifacts:
     when: always
     paths:

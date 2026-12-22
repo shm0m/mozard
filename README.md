@@ -316,7 +316,10 @@ The server is configured with environment variables:
 | `MOZARD_ALLOW_PRIVATE` | Allows audits of private networks (default `false`). |
 | `MOZARD_DATABASE_URL` | SQLAlchemy URL of the history (SQLite by default, PostgreSQL with the extra). |
 | `MOZARD_MAX_CONCURRENT_AUDITS` | Audits running in parallel (default 2); others wait in queue. |
+| `MOZARD_MAX_QUEUED_AUDITS` | Audits running or waiting (default 50); beyond that, submissions get HTTP 429. |
 | `MOZARD_RATE_LIMIT_PER_MINUTE` | Per key and per client address (default 120). |
+
+Run one API server per database: at startup, it marks the audits that a previous stop left unfinished as failed.
 
 A complete request body for the demo stack of `docker-compose.yml` is in `examples/api/demo-audit.json`:
 
@@ -328,17 +331,19 @@ Errors always use the shape `{"error": {"code": "...", "message": "..."}}`. Requ
 
 ## CI/CD integration
 
-Templates for GitHub Actions, GitLab CI and Jenkins are in `examples/ci/`. They run the audit on each change or on a schedule, block on a configurable severity with `--fail-on`, block on regressions with `--fail-on-new` against the previous JSON report, and publish SARIF and HTML reports. The repository's own workflow (`.github/workflows/ci.yml`) runs lint, type checking and tests, then audits the synthetic vulnerable RAG and uploads the SARIF result to code scanning.
+Templates for GitHub Actions, GitLab CI and Jenkins are in `examples/ci/`. They run the audit on each change or on a schedule, block on a configurable severity with `--fail-on`, block on regressions with `--fail-on-new`, and publish SARIF and HTML reports. The comparison uses the audit history in `.mozard/history.db`, which the GitHub and GitLab templates cache and update from the default branch only, so a finding introduced by a pull request stays new until it is merged. Jenkins compares with the previous build of the same workspace. Without a previous audit, `--fail-on-new` prints a warning and only `--fail-on` can block. The GitHub mechanism runs in this repository's CI; the GitLab and Jenkins templates have not been executed. The repository's own workflow (`.github/workflows/ci.yml`) runs lint, type checking and tests, then audits the synthetic vulnerable RAG and uploads the SARIF result to code scanning.
 
 ```bash
-mozard scan --config mozard.toml --profile full --fail-on high --fail-on-new --baseline previous.json --format sarif --format json --no-history
+mozard scan --config mozard.toml --profile full --fail-on high --fail-on-new --format sarif --format json
 ```
+
+To compare with a chosen report instead of the history, pass `--baseline previous.json`; it must come from an audit that completed.
 
 ## Security of MOZARD itself
 
 MOZARD is an offensive tool, so it is locked down by default.
 
-Every outgoing request is checked against the allowlist: only `http` and `https` (plus `postgresql` for the pgvector connector), no credentials embedded in URLs, no host outside `scope.allowed_hosts`, and DNS results are verified before connecting. Private and loopback addresses require explicit authorization, and cloud metadata, link-local and multicast ranges are always refused. Redirects are never followed, which prevents scope escape through a `Location` header.
+Every outgoing request is checked against the allowlist: only `http` and `https` (plus `postgresql` for the pgvector connector), no credentials embedded in URLs, no host outside `scope.allowed_hosts`, and DNS results are verified before connecting. Private and loopback addresses require explicit authorization, and cloud metadata, link-local and multicast ranges are always refused, including when an IPv6 address embeds them (IPv4-mapped, NAT64 or 6to4). Redirects are never followed, which prevents scope escape through a `Location` header.
 
 Each audit has a request budget, a concurrency limit, a pacing rate, per-request timeouts, a bounded retry policy honouring `Retry-After`, a maximum response size enforced while streaming, and a per-test timeout. Before running any test that queries the target, MOZARD asks it a benign question with every identity. If one of them is rejected, or if neither an answer nor a source can be read from the response, the audit fails (exit code 3) with the reason instead of reporting tests as passed. A failing test is reported as an error with its reason and never stops the audit or hides the failure.
 
