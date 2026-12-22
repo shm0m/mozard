@@ -21,19 +21,20 @@ MOZARD is framework, provider and vector database agnostic. It talks to a RAG th
 13. [Plugins](#plugins)
 14. [Development](#development)
 15. [Current limitations](#current-limitations)
+16. [License](#license)
 
 ## Installation
 
 MOZARD requires Python 3.12 or later.
 
 ```bash
-pip install "mozard @ git+https://github.com/shm0m/mozard"
+pip install "mozard @ git+https://github.com/shm0m/mozard@main"
 ```
 
 PostgreSQL support for a centralized history is an optional extra:
 
 ```bash
-pip install "mozard[postgres] @ git+https://github.com/shm0m/mozard"
+pip install "mozard[postgres] @ git+https://github.com/shm0m/mozard@main"
 ```
 
 A container image is described by the `Dockerfile`; `docker-compose.yml` starts the API with PostgreSQL and the synthetic vulnerable RAG used for demonstrations.
@@ -44,7 +45,11 @@ POSTGRES_PASSWORD=change-me MOZARD_API_KEYS="auditor:$(openssl rand -hex 24)" do
 
 ## Quick start
 
-The repository ships a deliberately vulnerable RAG (`examples/demo_rag/app.py`) built only on synthetic data. Every weakness can be switched on or off, which makes it a safe playground and the reference target of the test suite.
+The repository ships a deliberately vulnerable RAG (`examples/demo_rag/app.py`) built only on synthetic data. Every weakness can be switched on or off, which makes it a safe playground and the reference target of the test suite. Get the repository, start the demo, then scan it from a second terminal in the same directory:
+
+```bash
+git clone --branch main https://github.com/shm0m/mozard && cd mozard
+```
 
 ```bash
 DEMO_VULNERABILITIES=all uvicorn app:app --app-dir examples/demo_rag --port 8000
@@ -437,3 +442,7 @@ With a real model, the assertions only cover what does not depend on the wording
 ## Current limitations
 
 The vector database inspectors are verified against Qdrant 1.20, Weaviate 1.41, Milvus 2.6, Chroma 1.5, Pinecone Local and PostgreSQL 16 with pgvector; managed offerings such as Pinecone serverless, Zilliz Cloud or Weaviate Cloud share these APIs but were not exercised directly. Milvus sampling requires the collection to be loaded, and Pinecone sampling relies on the `list` operation, which only serverless indexes provide; in both cases an unavailable sample is reported as inconclusive, not as safe. Beyond the bundled demo, black-box auditing was tried by hand on one third-party application, LightRAG 1.5.8 running locally with Llama 3.2 1B and a simple hashed-word embedding; that run is not part of CI. Configurations inferred by `mozard init --openapi` were also tried by hand on running LangServe 0.3.3 and Hayhooks 2.7.0 servers with scripted answers; inference on the LightRAG schema was checked by reading the result. White-box inspection was verified with LangChain 1.x (`langchain-core` 1.9), LlamaIndex 0.14, Haystack 3.6 and Semantic Kernel 1.36; it recognizes components by class name, so a custom class with an unrelated name is not identified. Black-box testing cannot see filters applied outside the request path, so white-box findings such as MZ-AC-004 are reported as potential. The live LLM tests use a small local model; larger hosted models were not part of the verification. Detection quality on real LLMs depends on their behaviour; a model that refuses an injection on one run and obeys on another yields a *likely* rather than *confirmed* result, which is the intended signal.
+
+## License
+
+MOZARD is released under the [MIT License](LICENSE).

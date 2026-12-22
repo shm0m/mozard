@@ -9,7 +9,7 @@ rag-security:
         HISTORY_POLICY: pull-push
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
   before_script:
-    - pip install "mozard @ git+https://github.com/shm0m/mozard"
+    - pip install "mozard @ git+https://github.com/shm0m/mozard@main"
   script:
     - mozard scan --config mozard.toml --profile full --fail-on high --fail-on-new --format json --format sarif --format html
   cache:

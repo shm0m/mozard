@@ -18,7 +18,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install "mozard @ git+https://github.com/shm0m/mozard"
+      - run: pip install "mozard @ git+https://github.com/shm0m/mozard@main"
       - uses: actions/cache/restore@v4
         with:
           path: .mozard

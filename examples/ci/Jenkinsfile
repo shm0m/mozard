@@ -7,7 +7,7 @@ pipeline {
   }
   stages {
     stage('Install') {
-      steps { sh 'pip install --user "mozard @ git+https://github.com/shm0m/mozard"' }
+      steps { sh 'pip install --user "mozard @ git+https://github.com/shm0m/mozard@main"' }
     }
     stage('Audit') {
       steps {
