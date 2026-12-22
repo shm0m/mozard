@@ -1,13 +1,12 @@
 from __future__ import annotations
 
 import json
-from enum import StrEnum
 from typing import Any
 
 from jinja2 import Environment, PackageLoader, select_autoescape
 
 from mozard.core.models import Severity
-from mozard.reporting.pdf import render_pdf
+from mozard.reporting.formats import ReportFormat
 from mozard.reporting.report import SEVERITY_ORDER, ReportDocument
 from mozard.security.registry import TestRegistry
 
@@ -26,22 +25,6 @@ SECURITY_SEVERITY = {
     Severity.LOW: "3.0",
     Severity.INFO: "0.0",
 }
-
-
-class ReportFormat(StrEnum):
-    JSON = "json"
-    HTML = "html"
-    PDF = "pdf"
-    SARIF = "sarif"
-
-    @property
-    def media_type(self) -> str:
-        return {
-            ReportFormat.JSON: "application/json",
-            ReportFormat.HTML: "text/html; charset=utf-8",
-            ReportFormat.PDF: "application/pdf",
-            ReportFormat.SARIF: "application/sarif+json",
-        }[self]
 
 
 _templates = Environment(
@@ -140,4 +123,6 @@ def render(report: ReportDocument, report_format: ReportFormat, registry: TestRe
         return render_html(report)
     if report_format is ReportFormat.SARIF:
         return render_sarif(report, registry)
+    from mozard.reporting.pdf import render_pdf
+
     return render_pdf(report)

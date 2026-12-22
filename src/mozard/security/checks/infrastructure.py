@@ -286,9 +286,12 @@ async def missing_rate_limit(context: TestContext) -> list[Detection]:
     references=(OWASP_CRYPTO,),
 )
 async def plaintext_secrets(context: TestContext) -> list[Detection]:
+    graphs = context.components_of(ComponentKind.FRAMEWORK)
+    if not graphs:
+        raise InconclusiveError("no object graph inspected")
     paths = [
         path
-        for component in context.components_of(ComponentKind.FRAMEWORK)
+        for component in graphs
         for path in component.details.get("plaintext_secret_paths", "").split(",")
         if path
     ]

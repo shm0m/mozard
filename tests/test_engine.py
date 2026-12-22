@@ -438,3 +438,17 @@ async def test_system_prompt_disclosure_uses_the_configured_prompt(
     templates = [c for c in audit.components if c.kind is ComponentKind.PROMPT_TEMPLATE]
     assert len(templates) == (1 if system_prompt else 0)
     assert [finding.confidence for finding in audit.findings] == ([expected] if expected else [])
+
+
+@pytest.mark.anyio
+async def test_store_only_audit_does_not_claim_an_object_graph_was_inspected() -> None:
+    config = parse_config(
+        {
+            "target": {"vector_stores": [{"connector": "qdrant", "url": "http://127.0.0.1:6333"}]},
+            "scope": {"allowed_hosts": ["127.0.0.1"]},
+            "audit": {"mode": "whitebox", "include_tests": ["MZ-IN-006"]},
+        }
+    )
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, json={}))
+    audit = await AuditEngine(config, transport=transport).run()
+    assert audit.results[0].outcome is TestOutcome.SKIPPED

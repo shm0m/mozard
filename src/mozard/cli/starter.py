@@ -11,14 +11,10 @@ from urllib.parse import urlsplit
 from mozard.core.config import LimitsConfig, parse_config
 from mozard.core.errors import ConfigurationError
 from mozard.core.http import GuardedHttpClient
-from mozard.core.scope import ScopeGuard, is_loopback_host
+from mozard.core.scope import ScopeGuard, authorized_hosts, is_loopback_host
 
 BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
 MAX_SCHEMA_BYTES = 20_000_000
-
-
-def authorized_hosts(host: str) -> list[str]:
-    return list(dict.fromkeys([host, "127.0.0.1", "::1"])) if is_loopback_host(host) else [host]
 
 
 def read_schema(source: str, allow_private: bool) -> Any:

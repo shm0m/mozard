@@ -4,27 +4,24 @@ import asyncio
 import json
 import os
 from pathlib import Path
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 from urllib.parse import urlsplit
 
 import typer
-import uvicorn
 
 from mozard import __version__
-from mozard.cli.starter import authorized_hosts, read_schema, starter_config
-from mozard.connectors.registry import ConnectorRegistry, default_registry
-from mozard.core.config import MozardConfig, load_config
-from mozard.core.engine import AuditEngine
 from mozard.core.errors import ConfigurationError, MozardError
 from mozard.core.logging import configure_logging
 from mozard.core.models import Audit, AuditMode, AuditStatus, Profile, Severity, TestOutcome
-from mozard.discovery.openapi import InferredApi, infer_api
-from mozard.persistence.repository import AuditRepository
-from mozard.plugins import load_plugins
-from mozard.reporting.renderers import ReportFormat, render
-from mozard.reporting.report import ReportDocument, build_report
-from mozard.security.registry import TestRegistry, default_test_registry
-from mozard.simulation.scheduler import TestExecution
+from mozard.reporting.formats import ReportFormat
+
+if TYPE_CHECKING:
+    from mozard.core.config import MozardConfig
+    from mozard.discovery.openapi import InferredApi
+    from mozard.persistence.repository import AuditRepository
+    from mozard.reporting.report import ReportDocument
+    from mozard.security.registry import TestRegistry
+    from mozard.simulation.scheduler import TestExecution
 
 EXIT_OK = 0
 EXIT_FINDINGS = 1
@@ -61,8 +58,12 @@ GENERIC_OPTIONS = {
 
 class Registries:
     def __init__(self) -> None:
-        self.connectors: ConnectorRegistry = default_registry()
-        self.tests: TestRegistry = default_test_registry()
+        from mozard.connectors.registry import default_registry
+        from mozard.plugins import load_plugins
+        from mozard.security.registry import default_test_registry
+
+        self.connectors = default_registry()
+        self.tests = default_test_registry()
         load_plugins(self.connectors, self.tests)
 
 
@@ -79,6 +80,9 @@ def build_config(
     fail_on: Severity | None = None,
     allow_private: bool = False,
 ) -> MozardConfig:
+    from mozard.core.config import load_config
+    from mozard.core.scope import authorized_hosts
+
     path = config_path or (DEFAULT_CONFIG if DEFAULT_CONFIG.exists() else None)
     overrides: dict[tuple[str, ...], Any] = {
         ("target", "api", "url"): target,
@@ -98,6 +102,8 @@ def build_config(
 def repository(database: str | None, enabled: bool = True) -> AuditRepository | None:
     if not enabled:
         return None
+    from mozard.persistence.repository import AuditRepository
+
     url = database or DEFAULT_DATABASE
     if url == DEFAULT_DATABASE:
         Path(".mozard").mkdir(exist_ok=True)
@@ -105,6 +111,8 @@ def repository(database: str | None, enabled: bool = True) -> AuditRepository | 
 
 
 def load_audit_file(path: Path) -> Audit:
+    from mozard.reporting.report import ReportDocument
+
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
@@ -137,6 +145,8 @@ def progress_printer(enabled: bool) -> Any:
 def write_reports(
     report: ReportDocument, formats: list[ReportFormat], output_dir: Path, registry: TestRegistry
 ) -> list[Path]:
+    from mozard.reporting.renderers import render
+
     output_dir.mkdir(parents=True, exist_ok=True)
     written = []
     for report_format in formats:
@@ -161,6 +171,9 @@ def init(
     allow_private: Annotated[bool, typer.Option("--allow-private")] = False,
     force: Annotated[bool, typer.Option("--force", help="Overwrite an existing file.")] = False,
 ) -> None:
+    from mozard.cli.starter import starter_config
+    from mozard.discovery.openapi import InferredApi
+
     if output.exists() and not force:
         typer.secho(f"{output} already exists; use --force to overwrite", fg=typer.colors.RED, err=True)
         raise typer.Exit(EXIT_USAGE)
@@ -185,6 +198,9 @@ def init(
 def infer_from_schema(
     source: str, target: str | None, with_identities: bool, allow_private: bool
 ) -> InferredApi:
+    from mozard.cli.starter import read_schema
+    from mozard.discovery.openapi import infer_api
+
     if target is None:
         parts = urlsplit(source)
         if not parts.netloc:
@@ -201,6 +217,8 @@ def discover(
     allow_private: Annotated[bool, typer.Option("--allow-private")] = False,
     as_json: JsonOption = False,
 ) -> None:
+    from mozard.core.engine import AuditEngine
+
     configure_logging(os.environ.get("MOZARD_LOG_LEVEL", "WARNING"))
     try:
         settings = build_config(config, target, mode, allow_private=allow_private)
@@ -236,6 +254,9 @@ def scan(
     no_history: Annotated[bool, typer.Option("--no-history", help="Do not store the audit.")] = False,
     as_json: JsonOption = False,
 ) -> None:
+    from mozard.core.engine import AuditEngine
+    from mozard.reporting.report import build_report
+
     configure_logging(os.environ.get("MOZARD_LOG_LEVEL", "WARNING"))
     try:
         settings = build_config(config, target, mode, profile, fail_on, allow_private)
@@ -369,6 +390,8 @@ def report(
     ] = None,
     database: DatabaseOption = None,
 ) -> None:
+    from mozard.reporting.report import build_report
+
     if (audit_id is None) == (input_file is None):
         typer.secho("provide either an audit identifier or --input", fg=typer.colors.RED, err=True)
         raise typer.Exit(EXIT_USAGE)
@@ -432,6 +455,8 @@ def serve(
     host: Annotated[str, typer.Option("--host")] = "127.0.0.1",
     port: Annotated[int, typer.Option("--port", min=1, max=65535)] = 8080,
 ) -> None:
+    import uvicorn
+
     configure_logging(os.environ.get("MOZARD_LOG_LEVEL", "INFO"))
     uvicorn.run(
         "mozard.api.app:create_app",

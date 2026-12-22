@@ -49,6 +49,10 @@ def is_loopback_host(host: str) -> bool:
         return False
 
 
+def authorized_hosts(host: str) -> list[str]:
+    return list(dict.fromkeys([host, "127.0.0.1", "::1"])) if is_loopback_host(host) else [host]
+
+
 @dataclass(frozen=True)
 class HostRule:
     pattern: str

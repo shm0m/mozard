@@ -7,7 +7,8 @@ import pytest
 from conftest import demo_config, demo_transport
 from mozard.core.engine import AuditEngine
 from mozard.core.models import Audit, TestOutcome
-from mozard.reporting.renderers import ReportFormat, render
+from mozard.reporting.formats import ReportFormat
+from mozard.reporting.renderers import render
 from mozard.reporting.report import build_report, compare
 from mozard.security.registry import default_test_registry
 

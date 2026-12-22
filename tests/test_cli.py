@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import socket
+import subprocess
+import sys
 import threading
 import time
 from collections.abc import Iterator
@@ -206,3 +208,12 @@ def test_config_file_and_environment(
     payload = json.loads(result.output)
     assert [f["test_id"] for f in payload["findings"]] == ["MZ-IN-003"]
     assert result.exit_code == 1
+
+
+def test_simple_commands_do_not_load_heavy_dependencies() -> None:
+    script = (
+        "import sys, mozard.cli.main; "
+        "print([name for name in ('uvicorn', 'sqlalchemy', 'reportlab', 'httpx') if name in sys.modules])"
+    )
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True)
+    assert result.stdout.strip() == "[]"

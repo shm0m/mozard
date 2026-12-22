@@ -36,7 +36,8 @@ from mozard.core.logging import log_event
 from mozard.core.models import Audit, AuditMode, AuditStatus, Finding, Profile, Severity
 from mozard.persistence.repository import AuditRepository
 from mozard.plugins import load_plugins
-from mozard.reporting.renderers import ReportFormat, render
+from mozard.reporting.formats import ReportFormat
+from mozard.reporting.renderers import render
 from mozard.reporting.report import build_report
 from mozard.security.registry import default_test_registry
 
