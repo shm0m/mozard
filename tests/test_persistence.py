@@ -1,11 +1,7 @@
 from __future__ import annotations
 
-import os
-import secrets
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit
 
 import pytest
 
@@ -13,32 +9,14 @@ from mozard.core.errors import NotFoundError
 from mozard.core.models import Audit, AuditMode, AuditStatus, Profile, SecurityScore
 from mozard.persistence.repository import AuditRepository
 
-POSTGRES_ADMIN_URL = os.environ.get("MOZARD_TEST_POSTGRES_URL", "")
 START = datetime(2026, 1, 1, tzinfo=UTC)
 
 
-@pytest.fixture(params=["sqlite", "postgresql"])
-def repository(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[AuditRepository]:
-    if request.param == "sqlite":
-        repository = AuditRepository(f"sqlite:///{tmp_path / 'history.db'}")
-        yield repository
-        repository.engine.dispose()
-        return
-    if not POSTGRES_ADMIN_URL:
-        pytest.skip("MOZARD_TEST_POSTGRES_URL is not set")
-    psycopg = pytest.importorskip("psycopg")
-    database = f"mozard_history_{secrets.token_hex(4)}"
-    with psycopg.connect(POSTGRES_ADMIN_URL, autocommit=True) as admin:
-        admin.execute(f"CREATE DATABASE {database}")
-    parts = urlsplit(POSTGRES_ADMIN_URL)
-    url = urlunsplit(parts._replace(scheme="postgresql+psycopg", path=f"/{database}"))
-    repository = AuditRepository(url)
-    try:
-        yield repository
-    finally:
-        repository.engine.dispose()
-        with psycopg.connect(POSTGRES_ADMIN_URL, autocommit=True) as admin:
-            admin.execute(f"DROP DATABASE {database} WITH (FORCE)")
+@pytest.fixture
+def repository(database_url: str) -> Iterator[AuditRepository]:
+    repository = AuditRepository(database_url)
+    yield repository
+    repository.engine.dispose()
 
 
 def audit(target: str, offset_hours: int, status: AuditStatus, score: int | None) -> Audit:
@@ -85,4 +63,6 @@ def test_listing_history_and_baseline_selection(repository: AuditRepository) -> 
     baseline = repository.previous_completed(current)
     assert baseline is not None and baseline.id == second.id
     assert repository.previous_completed(first) is None
-    assert [score for _, score in repository.history("kb")] == [40, 65]
+    points = repository.history("kb")
+    assert [score for _, score in points] == [40, 65]
+    assert all(created.tzinfo is not None for created, _ in points)

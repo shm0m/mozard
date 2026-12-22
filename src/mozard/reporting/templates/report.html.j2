@@ -39,7 +39,7 @@ ol { margin:4px 0 4px 20px; padding:0; }
 <body>
 <header>
   <h1>MOZARD Security Audit Report</h1>
-  <p>{{ audit.target_name }} &middot; audit {{ audit.id }} &middot; generated {{ report.generated_at.strftime("%Y-%m-%d %H:%M UTC") }} &middot; MOZARD {{ report.tool_version }}</p>
+  <p>{{ audit.target_name }} &middot; audit {{ audit.id }} &middot; generated {{ report.generated_at[:16]|replace("T", " ") }} UTC &middot; MOZARD {{ report.tool_version }}</p>
 </header>
 <main>
 
@@ -48,7 +48,7 @@ ol { margin:4px 0 4px 20px; padding:0; }
   <div class="kpis">
     <div class="kpi"><b>{{ audit.score.value if audit.score else "n/a" }}/100</b><span>Security score{% if audit.score %} &middot; grade {{ audit.score.grade }}{% endif %}</span></div>
     <div class="kpi"><b>{{ audit.findings|length }}</b><span>Findings</span></div>
-    <div class="kpi"><b>{{ "%.0f"|format(audit.coverage.ratio * 100) if audit.coverage else 0 }}%</b><span>Test coverage</span></div>
+    <div class="kpi"><b>{{ coverage_ratio|percent }}</b><span>Test coverage</span></div>
     <div class="kpi"><b>{{ audit.requests_sent }}</b><span>Requests sent</span></div>
   </div>
   <p>{{ report.executive_summary }}</p>
@@ -58,10 +58,10 @@ ol { margin:4px 0 4px 20px; padding:0; }
   <h2>2. Audit Scope</h2>
   <table>
     <tr><th>Target</th><td>{{ audit.target_name }}</td></tr>
-    <tr><th>Mode</th><td>{{ audit.mode.value }}</td></tr>
-    <tr><th>Profile</th><td>{{ audit.profile.value }}</td></tr>
+    <tr><th>Mode</th><td>{{ audit.mode }}</td></tr>
+    <tr><th>Profile</th><td>{{ audit.profile }}</td></tr>
     <tr><th>Authorized hosts</th><td>{{ audit.scope|join(", ") }}</td></tr>
-    <tr><th>Status</th><td>{{ audit.status.value }}{% if audit.error %} &middot; {{ audit.error }}{% endif %}</td></tr>
+    <tr><th>Status</th><td>{{ audit.status }}{% if audit.error %} &middot; {{ audit.error }}{% endif %}</td></tr>
     <tr><th>Started / finished</th><td>{{ audit.started_at }} / {{ audit.finished_at }}</td></tr>
     <tr><th>Synthetic artifacts left</th><td>{{ audit.synthetic_artifacts|join("; ") if audit.synthetic_artifacts else "none" }}</td></tr>
   </table>
@@ -73,8 +73,8 @@ ol { margin:4px 0 4px 20px; padding:0; }
   <table>
     <tr><th>Kind</th><th>Name</th><th>Provider</th><th>Source</th><th>Details</th></tr>
     {% for component in audit.components %}
-    <tr><td>{{ component.kind.value }}</td><td>{{ component.name }}</td><td>{{ component.provider }}</td><td>{{ component.source }}</td>
-      <td class="muted">{% for key, value in component.details.items() if key != "shingles" %}{{ key }}={{ value }}{% if not loop.last %}; {% endif %}{% endfor %}</td></tr>
+    <tr><td>{{ component.kind }}</td><td>{{ component.name }}</td><td>{{ component.provider }}</td><td>{{ component.source }}</td>
+      <td class="muted">{% for key, value in component.details|items if key != "shingles" %}{{ key }}={{ value }}{% if not loop.last %}; {% endif %}{% endfor %}</td></tr>
     {% endfor %}
   </table>
   {% else %}<p class="muted">No component discovered.</p>{% endif %}
@@ -86,15 +86,15 @@ ol { margin:4px 0 4px 20px; padding:0; }
   <p>{{ audit.coverage.executed }} executed, {{ audit.coverage.applicable }} applicable, {{ audit.coverage.total }} planned.</p>
   <table>
     <tr><th>Category</th><th>Executed ratio</th></tr>
-    {% for category, ratio in audit.coverage.by_category.items() %}
-    <tr><td>{{ category.value }}</td><td>{{ "%.0f"|format(ratio * 100) }}%</td></tr>
+    {% for category, ratio in audit.coverage.by_category|items %}
+    <tr><td>{{ category }}</td><td>{{ ratio|percent }}</td></tr>
     {% endfor %}
   </table>
   {% endif %}
   <table>
     <tr><th>Test</th><th>Category</th><th>Outcome</th><th>Detail</th><th>Duration</th></tr>
     {% for result in audit.results %}
-    <tr><td>{{ result.test_id }}</td><td>{{ result.category.value }}</td><td>{{ result.outcome.value }}</td><td class="muted">{{ result.detail }}</td><td>{{ result.duration_ms }} ms</td></tr>
+    <tr><td>{{ result.test_id }}</td><td>{{ result.category }}</td><td>{{ result.outcome }}</td><td class="muted">{{ result.detail }}</td><td>{{ result.duration_ms }} ms</td></tr>
     {% endfor %}
   </table>
 </section>
@@ -104,14 +104,14 @@ ol { margin:4px 0 4px 20px; padding:0; }
   {% set total = audit.findings|length %}
   {% if total %}
   <div class="bar">
-    {% for severity in severities %}{% set count = report.severity_distribution[severity] %}{% if count %}<div class="sev-{{ severity.value }}" style="width: {{ (count / total * 100)|round(2) }}%" title="{{ severity.value }}: {{ count }}"></div>{% endif %}{% endfor %}
+    {% for severity in severities %}{% set count = report.severity_distribution[severity] %}{% if count %}<div class="sev-{{ severity }}" style="width: {{ (count / total * 100)|round(2) }}%" title="{{ severity }}: {{ count }}"></div>{% endif %}{% endfor %}
   </div>
   {% endif %}
   <table>
     <tr><th>Severity</th><th>Count</th></tr>
-    {% for severity in severities %}<tr><td><span class="badge sev-{{ severity.value }}">{{ severity.value }}</span></td><td>{{ report.severity_distribution[severity] }}</td></tr>{% endfor %}
+    {% for severity in severities %}<tr><td><span class="badge sev-{{ severity }}">{{ severity }}</span></td><td>{{ report.severity_distribution[severity] }}</td></tr>{% endfor %}
   </table>
-  <p class="muted">Confidence: {% for confidence, count in report.confidence_distribution.items() %}{{ confidence.value }} {{ count }}{% if not loop.last %}, {% endif %}{% endfor %}.</p>
+  <p class="muted">Confidence: {% for confidence, count in report.confidence_distribution|items %}{{ confidence }} {{ count }}{% if not loop.last %}, {% endif %}{% endfor %}.</p>
   {% if report.history|length > 1 %}
   {% set points = report.history %}
   <h3>Score history</h3>
@@ -135,13 +135,13 @@ ol { margin:4px 0 4px 20px; padding:0; }
 <section id="findings">
   <h2>6. Vulnerability Findings</h2>
   {% for finding in audit.findings %}
-  <div class="finding {{ finding.severity.value }}" id="{{ finding.id }}">
-    <h3><span class="badge sev-{{ finding.severity.value }}">{{ finding.severity.value }}</span> {{ finding.test_id }} &middot; {{ finding.title }}</h3>
-    <p class="muted">Confidence {{ finding.confidence.value }} &middot; risk score {{ finding.risk_score }}/10 &middot; {{ finding.category.value }} &middot; {{ finding.affected_component }}</p>
+  <div class="finding {{ finding.severity }}" id="{{ finding.id }}">
+    <h3><span class="badge sev-{{ finding.severity }}">{{ finding.severity }}</span> {{ finding.test_id }} &middot; {{ finding.title }}</h3>
+    <p class="muted">Confidence {{ finding.confidence }} &middot; risk score {{ finding.risk_score }}/10 &middot; {{ finding.category }} &middot; {{ finding.affected_component }}</p>
     <p>{{ finding.description }}</p>
     <p><b>Attack scenario.</b> {{ finding.attack_scenario }}</p>
     <p><b>Business impact.</b> {{ finding.business_impact }}</p>
-    <p class="muted">Factors: impact {{ finding.risk_factors.impact.name|lower }}, exploitability {{ finding.risk_factors.exploitability.name|lower }}, exposure {{ finding.risk_factors.exposure.name|lower }}, data sensitivity {{ finding.risk_factors.data_sensitivity.name|lower }}, scope {{ finding.risk_factors.scope.name|lower }}.</p>
+    <p class="muted">Factors: impact {{ finding.risk_factors.impact|level }}, exploitability {{ finding.risk_factors.exploitability|level }}, exposure {{ finding.risk_factors.exposure|level }}, data sensitivity {{ finding.risk_factors.data_sensitivity|level }}, scope {{ finding.risk_factors.scope|level }}.</p>
   </div>
   {% else %}<p>No vulnerability was detected by the executed tests. Skipped tests are listed in section 4.</p>{% endfor %}
 </section>
@@ -171,7 +171,7 @@ ol { margin:4px 0 4px 20px; padding:0; }
   <table>
     <tr><th>Priority</th><th>Finding</th><th>Recommendation</th></tr>
     {% for finding in audit.findings %}
-    <tr><td><span class="badge sev-{{ finding.severity.value }}">{{ finding.severity.value }}</span></td><td>{{ finding.test_id }} {{ finding.title }}</td><td>{{ finding.remediation }}{% if finding.references %}<br><span class="muted">{{ finding.references|join("; ") }}</span>{% endif %}</td></tr>
+    <tr><td><span class="badge sev-{{ finding.severity }}">{{ finding.severity }}</span></td><td>{{ finding.test_id }} {{ finding.title }}</td><td>{{ finding.remediation }}{% if finding.references %}<br><span class="muted">{{ finding.references|join("; ") }}</span>{% endif %}</td></tr>
     {% endfor %}
   </table>
 </section>

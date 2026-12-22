@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 
 from sqlalchemy import DateTime, Integer, String, Text, create_engine, func, select
 from sqlalchemy.engine import Engine
@@ -111,4 +111,8 @@ class AuditRepository:
         )
         with Session(self.engine) as session:
             rows = session.execute(query).all()
-        return [(created, score) for created, score in reversed(rows) if score is not None]
+        return [
+            (created if created.tzinfo else created.replace(tzinfo=UTC), score)
+            for created, score in reversed(rows)
+            if score is not None
+        ]

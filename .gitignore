@@ -11,3 +11,4 @@ dist/
 build/
 mozard.toml
 .coverage
+rust/target/

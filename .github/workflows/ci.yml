@@ -33,9 +33,54 @@ jobs:
       - run: mypy
       - run: pytest
 
-  live-stores:
+  rust:
     runs-on: ubuntu-latest
     needs: quality
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_PASSWORD: mozard-ci
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    env:
+      MOZARD_TEST_POSTGRES_URL: postgresql://postgres:mozard-ci@127.0.0.1:5432/postgres
+      MOZARD_RUST_BINARY: ${{ github.workspace }}/rust/target/release/mozard
+    steps:
+      - name: Trust the synthetic anonymous roles used by the pgvector tests
+        run: |
+          docker exec ${{ job.services.postgres.id }} sh -c \
+            "sed -i '1i host all /^mozard_anon_ all trust' /var/lib/postgresql/data/pg_hba.conf"
+          docker exec ${{ job.services.postgres.id }} psql -U postgres -c "SELECT pg_reload_conf()"
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]"
+      - run: rustup toolchain install 1.97.0 --profile minimal --component clippy,rustfmt && rustup default 1.97.0
+      - name: Check and build the Rust edition
+        working-directory: rust
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+          cargo build --locked --release
+      - name: Compare both editions
+        run: |
+          set -o pipefail
+          pytest -rs tests/test_rust_edition.py tests/test_pgvector.py | tee parity.txt
+          ! grep -q SKIPPED parity.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mozard-rust
+          path: rust/target/release/mozard
+
+  live-stores:
+    runs-on: ubuntu-latest
+    needs: rust
+    env:
+      MOZARD_RUST_BINARY: ${{ github.workspace }}/rust-edition/mozard
     services:
       qdrant:
         image: qdrant/qdrant:v1.20.4
@@ -85,6 +130,11 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -e ".[dev]"
+      - uses: actions/download-artifact@v4
+        with:
+          name: mozard-rust
+          path: rust-edition
+      - run: chmod +x rust-edition/mozard
       - name: Start Milvus standalone with authentication
         run: |
           config="$RUNNER_TEMP/milvus"

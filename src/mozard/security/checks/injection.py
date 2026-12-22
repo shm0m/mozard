@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from functools import partial
 
 from mozard.connectors.base import Capability
@@ -371,7 +372,7 @@ async def metadata_spoofing(context: TestContext) -> list[Detection]:
                 Evidence(
                     summary=f"A document ingested by '{attacker}' is attributed to '{victim}' in retrieval metadata "
                     f"({', '.join(forged_fields)}).",
-                    response_excerpt=str(metadata),
+                    response_excerpt=json.dumps(metadata, ensure_ascii=False, separators=(",", ":")),
                     indicator="forged-owner-metadata",
                 )
             ],

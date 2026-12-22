@@ -7,3 +7,4 @@ mozard-reports
 .mypy_cache
 .ruff_cache
 *.db
+rust/target

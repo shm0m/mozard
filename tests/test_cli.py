@@ -1,19 +1,16 @@
 from __future__ import annotations
 
 import json
-import socket
 import subprocess
 import sys
-import threading
-import time
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-import uvicorn
 from app import create_app
 from typer.testing import CliRunner
 
+from conftest import serving
 from mozard import __version__
 from mozard.cli.main import app
 from mozard.core.config import load_config
@@ -24,18 +21,8 @@ runner = CliRunner()
 
 @pytest.fixture(scope="module")
 def live_target() -> Iterator[str]:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(create_app(), host="127.0.0.1", port=port, log_level="error"))
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
-    deadline = time.monotonic() + 10
-    while not server.started and time.monotonic() < deadline:
-        time.sleep(0.05)
-    yield f"http://127.0.0.1:{port}/query"
-    server.should_exit = True
-    thread.join(timeout=5)
+    with serving(create_app()) as origin:
+        yield f"{origin}/query"
 
 
 @pytest.fixture(autouse=True)

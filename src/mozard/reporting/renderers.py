@@ -5,7 +5,7 @@ from typing import Any
 
 from jinja2 import Environment, PackageLoader, select_autoescape
 
-from mozard.core.models import Severity
+from mozard.core.models import Level, Severity
 from mozard.reporting.formats import ReportFormat
 from mozard.reporting.report import SEVERITY_ORDER, ReportDocument
 from mozard.security.registry import TestRegistry
@@ -33,6 +33,8 @@ _templates = Environment(
     trim_blocks=True,
     lstrip_blocks=True,
 )
+_templates.filters["percent"] = "{:.0%}".format
+_templates.filters["level"] = lambda level: Level(level).name.lower()
 
 
 def render_json(report: ReportDocument) -> bytes:
@@ -41,7 +43,14 @@ def render_json(report: ReportDocument) -> bytes:
 
 def render_html(report: ReportDocument) -> bytes:
     template = _templates.get_template("report.html.j2")
-    return template.render(report=report, audit=report.audit, severities=SEVERITY_ORDER).encode()
+    document = report.model_dump(mode="json")
+    coverage = report.audit.coverage
+    return template.render(
+        report=document,
+        audit=document["audit"],
+        coverage_ratio=coverage.ratio if coverage else 0,
+        severities=[severity.value for severity in SEVERITY_ORDER],
+    ).encode()
 
 
 def render_sarif(report: ReportDocument, registry: TestRegistry, artifact_uri: str = "mozard.toml") -> bytes:

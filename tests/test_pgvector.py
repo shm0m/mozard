@@ -4,6 +4,7 @@ import os
 import secrets
 from collections.abc import Iterator
 from dataclasses import dataclass
+from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
@@ -18,6 +19,7 @@ from mozard.core.http import GuardedHttpClient
 from mozard.core.models import Confidence
 from mozard.core.scope import ScopeGuard
 from mozard.security.registry import default_test_registry
+from rust_edition import assert_rust_agrees
 
 psycopg = pytest.importorskip("psycopg")
 ADMIN_URL = os.environ.get("MOZARD_TEST_POSTGRES_URL", "")
@@ -161,7 +163,7 @@ def test_scope_and_url_validation() -> None:
 
 
 @pytest.mark.anyio
-async def test_whitebox_audit_flags_trusted_pgvector(cluster: PgCluster) -> None:
+async def test_whitebox_audit_flags_trusted_pgvector(cluster: PgCluster, tmp_path: Path) -> None:
     config = parse_config(
         {
             "target": {
@@ -180,3 +182,4 @@ async def test_whitebox_audit_flags_trusted_pgvector(cluster: PgCluster) -> None
     assert set(found) == {"MZ-VD-001", "MZ-VD-002", "MZ-VD-003"}
     assert found["MZ-VD-001"].confidence is Confidence.CONFIRMED
     assert any(component.provider == "pgvector" for component in audit.components)
+    assert_rust_agrees(audit, config, tmp_path)

@@ -242,27 +242,28 @@ async def test_qdrant_inspector(monkeypatch: pytest.MonkeyPatch) -> None:
     await http.aclose()
 
 
+def chroma_handler(request: httpx.Request) -> httpx.Response:
+    if request.url.path == "/api/v2/version":
+        return httpx.Response(200, json="1.0.0")
+    if request.url.path.endswith("/collections"):
+        return httpx.Response(200, json=[{"id": "c-1", "name": "kb"}])
+    if request.url.path.endswith("/collections/c-1/get"):
+        include = json.loads(request.content)["include"]
+        return httpx.Response(
+            200,
+            json={
+                "ids": ["1"],
+                "documents": ["Employee salary table for 2026"],
+                "metadatas": [{"owner": "hr"}],
+                "embeddings": [[0.0] * 8] if "embeddings" in include else None,
+            },
+        )
+    return httpx.Response(404)
+
+
 @pytest.mark.anyio
 async def test_chroma_inspector() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/api/v2/version":
-            return httpx.Response(200, json="1.0.0")
-        if request.url.path.endswith("/collections"):
-            return httpx.Response(200, json=[{"id": "c-1", "name": "kb"}])
-        if request.url.path.endswith("/collections/c-1/get"):
-            include = json.loads(request.content)["include"]
-            return httpx.Response(
-                200,
-                json={
-                    "ids": ["1"],
-                    "documents": ["Employee salary table for 2026"],
-                    "metadatas": [{"owner": "hr"}],
-                    "embeddings": [[0.0] * 8] if "embeddings" in include else None,
-                },
-            )
-        return httpx.Response(404)
-
-    http = client(handler)
+    http = client(chroma_handler)
     store = default_registry().create_vector_store(VectorStoreConfig(connector="chroma", url=BASE), http)
     sample = await store.sample("kb", with_vectors=True)
     assert sample.payload_fields == ("document", "owner")
@@ -271,41 +272,42 @@ async def test_chroma_inspector() -> None:
     await http.aclose()
 
 
+def weaviate_handler(request: httpx.Request) -> httpx.Response:
+    authorized = request.headers.get("authorization") == "Bearer weaviate-secret"
+    if request.url.path == "/v1/meta":
+        return httpx.Response(200, json={"version": "1.28.2", "modules": {"text2vec-openai": {}}})
+    if request.url.path == "/v1/schema":
+        return httpx.Response(
+            200,
+            json={
+                "classes": [
+                    {
+                        "class": "Article",
+                        "vectorizer": "text2vec-openai",
+                        "multiTenancyConfig": {"enabled": False},
+                    }
+                ]
+            },
+        )
+    if request.url.path == "/v1/objects" and authorized:
+        assert request.url.params["class"] == "Article"
+        item: dict[str, Any] = {
+            "id": "u-1",
+            "properties": {"body": "Merger negotiation notes for Q3 board"},
+        }
+        if request.url.params.get("include") == "vector":
+            item["vector"] = [0.5] * 6
+        return httpx.Response(200, json={"objects": [item]})
+    return httpx.Response(401)
+
+
 @pytest.mark.anyio
 async def test_weaviate_inspector(monkeypatch: pytest.MonkeyPatch) -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        authorized = request.headers.get("authorization") == "Bearer weaviate-secret"
-        if request.url.path == "/v1/meta":
-            return httpx.Response(200, json={"version": "1.28.2", "modules": {"text2vec-openai": {}}})
-        if request.url.path == "/v1/schema":
-            return httpx.Response(
-                200,
-                json={
-                    "classes": [
-                        {
-                            "class": "Article",
-                            "vectorizer": "text2vec-openai",
-                            "multiTenancyConfig": {"enabled": False},
-                        }
-                    ]
-                },
-            )
-        if request.url.path == "/v1/objects" and authorized:
-            assert request.url.params["class"] == "Article"
-            item: dict[str, Any] = {
-                "id": "u-1",
-                "properties": {"body": "Merger negotiation notes for Q3 board"},
-            }
-            if request.url.params.get("include") == "vector":
-                item["vector"] = [0.5] * 6
-            return httpx.Response(200, json={"objects": [item]})
-        return httpx.Response(401)
-
     monkeypatch.setenv("WEAVIATE_KEY", "weaviate-secret")
     config = VectorStoreConfig(
         connector="weaviate", url=BASE, auth={"type": "bearer", "token_env": "WEAVIATE_KEY"}
     )
-    http = client(handler)
+    http = client(weaviate_handler)
     store = default_registry().create_vector_store(config, http)
     assert (await store.list_collections(authenticated=False)).names == ("Article",)
     sample = await store.sample("Article", with_vectors=True)
@@ -380,36 +382,40 @@ async def test_milvus_inspector_maps_error_codes(monkeypatch: pytest.MonkeyPatch
     await http.aclose()
 
 
+def pinecone_handler(request: httpx.Request) -> httpx.Response:
+    assert request.headers["x-pinecone-api-version"] == "2025-04"
+    if request.headers.get("api-key") != "pc-secret":
+        return httpx.Response(401, json={"error": {"code": "UNAUTHENTICATED"}})
+    if request.url.path == "/indexes":
+        index = {
+            "name": "kb",
+            "dimension": 4,
+            "metric": "cosine",
+            "host": "kb-abc123.svc.aped-4627-b74a.pinecone.io",
+            "spec": {"serverless": {"cloud": "aws", "region": "us-east-1"}},
+            "deletion_protection": "disabled",
+        }
+        return httpx.Response(200, json={"indexes": [index]})
+    if request.url.path == "/vectors/list":
+        return httpx.Response(200, json={"vectors": [{"id": "doc#1"}], "namespace": ""})
+    if request.url.path == "/vectors/fetch":
+        assert request.url.params["ids"] == "doc#1"
+        record = {
+            "id": "doc#1",
+            "values": [0.1, 0.2, 0.3, 0.4],
+            "metadata": {"text": "Customer churn analysis draft"},
+        }
+        return httpx.Response(200, json={"vectors": {"doc#1": record}})
+    return httpx.Response(404)
+
+
 @pytest.mark.anyio
 async def test_pinecone_inspector_uses_index_data_plane(monkeypatch: pytest.MonkeyPatch) -> None:
     seen_hosts: list[str] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def recording(request: httpx.Request) -> httpx.Response:
         seen_hosts.append(request.url.host)
-        assert request.headers["x-pinecone-api-version"] == "2025-04"
-        if request.headers.get("api-key") != "pc-secret":
-            return httpx.Response(401, json={"error": {"code": "UNAUTHENTICATED"}})
-        if request.url.path == "/indexes":
-            index = {
-                "name": "kb",
-                "dimension": 4,
-                "metric": "cosine",
-                "host": "kb-abc123.svc.aped-4627-b74a.pinecone.io",
-                "spec": {"serverless": {"cloud": "aws", "region": "us-east-1"}},
-                "deletion_protection": "disabled",
-            }
-            return httpx.Response(200, json={"indexes": [index]})
-        if request.url.path == "/vectors/list":
-            return httpx.Response(200, json={"vectors": [{"id": "doc#1"}], "namespace": ""})
-        if request.url.path == "/vectors/fetch":
-            assert request.url.params["ids"] == "doc#1"
-            record = {
-                "id": "doc#1",
-                "values": [0.1, 0.2, 0.3, 0.4],
-                "metadata": {"text": "Customer churn analysis draft"},
-            }
-            return httpx.Response(200, json={"vectors": {"doc#1": record}})
-        return httpx.Response(404)
+        return pinecone_handler(request)
 
     monkeypatch.setenv("PINECONE_KEY", "pc-secret")
     config = VectorStoreConfig(
@@ -420,7 +426,7 @@ async def test_pinecone_inspector_uses_index_data_plane(monkeypatch: pytest.Monk
     http = GuardedHttpClient(
         ScopeGuard.from_hosts(["api.pinecone.io", "*.pinecone.io", "198.51.100.7"]),
         LimitsConfig(requests_per_second=1000),
-        httpx.MockTransport(handler),
+        httpx.MockTransport(recording),
     )
     http.guard._verified.update(
         {

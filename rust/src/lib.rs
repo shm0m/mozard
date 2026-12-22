@@ -1,0 +1,22 @@
+pub mod api;
+pub mod catalog;
+pub mod checks;
+pub mod config;
+pub mod connectors;
+pub mod context;
+pub mod detectors;
+pub mod discovery;
+pub mod engine;
+pub mod error;
+pub mod history;
+pub mod http;
+pub mod models;
+pub mod openapi;
+pub mod pdf;
+pub mod redact;
+pub mod report;
+pub mod risk;
+pub mod scope;
+pub mod starter;
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");

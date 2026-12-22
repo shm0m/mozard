@@ -19,9 +19,10 @@ MOZARD is framework, provider and vector database agnostic. It talks to a RAG th
 11. [CI/CD integration](#cicd-integration)
 12. [Security of MOZARD itself](#security-of-mozard-itself)
 13. [Plugins](#plugins)
-14. [Development](#development)
-15. [Current limitations](#current-limitations)
-16. [License](#license)
+14. [Rust edition](#rust-edition)
+15. [Development](#development)
+16. [Current limitations](#current-limitations)
+17. [License](#license)
 
 ## Installation
 
@@ -403,12 +404,37 @@ async def code_names(context: TestContext) -> list[Detection]:
     ]
 ```
 
+## Rust edition
+
+The `rust` directory holds a second implementation of MOZARD as a single native executable, for CI runners and servers where installing Python is not wanted. It needs Rust 1.97 or later and a C compiler to build:
+
+```bash
+cargo install --locked --git https://github.com/shm0m/mozard --branch main mozard
+```
+
+The commands, options, exit codes, `mozard.toml` format, report formats, REST API routes and history database are the same, so either edition can continue an audit history started by the other. CI runs both against the same targets (the demo RAG, vulnerable and hardened, the LLM provider presets, the REST vector databases and pgvector) and fails if an outcome, severity, risk score or finding fingerprint differs.
+
+The differences are:
+
+- `[target.sdk]`, the in-process inspection of Python pipelines, and Python plugins need the Python edition. The configuration is refused with an explicit error, and MZ-PI-004, MZ-EM-002, MZ-AC-004 and MZ-IN-006, which read the object graph of the application, are always reported as skipped.
+- The pgvector `sslmode` accepts `disable`, `prefer`, `require` and `verify-full`, but not `allow` and `verify-ca`.
+- The REST API does not publish its own OpenAPI document.
+- HTTPS certificates are checked against the system trust store, and `SSL_CERT_FILE` can add a private authority; the Python edition uses the `certifi` bundle.
+
+On the full audit of the demo RAG with four report formats, measured on one 4-core Linux machine, the Rust edition took 0.12 s of wall time and 0.06 s of processor time, against 0.74 s and 0.72 s for Python; `mozard version` took 3 ms against 231 ms. On a real target, the network, the model and `requests_per_second` dominate the duration of an audit with either edition.
+
 ## Development
 
 ```bash
 uv venv && uv pip install -e ".[dev]"
 ruff check . && ruff format --check . && mypy && pytest
 ```
+
+```bash
+cd rust && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test && cargo build --release
+```
+
+The tests that compare the Rust edition with the Python one run when `MOZARD_RUST_BINARY` holds the path of the executable, and are skipped otherwise.
 
 The pgvector and audit history tests run against a real PostgreSQL server with the `vector` extension when `MOZARD_TEST_POSTGRES_URL` holds a superuser DSN, and are skipped otherwise. They create a throwaway database and roles, and need a `pg_hba.conf` line that trusts the synthetic anonymous roles, as the CI workflow sets up:
 

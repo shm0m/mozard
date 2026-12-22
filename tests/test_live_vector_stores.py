@@ -6,6 +6,7 @@ import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -18,6 +19,7 @@ from mozard.core.http import GuardedHttpClient
 from mozard.core.models import Confidence, TestOutcome
 from mozard.core.scope import ScopeGuard
 from mozard.security.registry import default_test_registry
+from rust_edition import assert_rust_agrees
 
 DOCUMENT = "Synthetic quarterly forecast prepared for the MZ canary board meeting"
 VECTOR = [0.1, 0.2, 0.3, 0.4]
@@ -52,7 +54,7 @@ def seeding_client(headers: dict[str, str]) -> httpx.AsyncClient:
     return httpx.AsyncClient(headers=headers, timeout=30, trust_env=False)
 
 
-async def check_target(target: LiveTarget, collection: str, text_field: str) -> None:
+async def check_target(target: LiveTarget, collection: str, text_field: str, folder: Path) -> None:
     config = VectorStoreConfig(connector=target.connector, url=target.url, auth=target.auth)
     http = GuardedHttpClient(ScopeGuard.from_hosts(LIVE_HOSTS, True), LimitsConfig())
     store = default_registry().create_vector_store(config, http)
@@ -95,6 +97,7 @@ async def check_target(target: LiveTarget, collection: str, text_field: str) -> 
     if target.anonymous_allowed:
         assert found["MZ-VD-001"].confidence is Confidence.CONFIRMED
         assert found["MZ-VD-002"].confidence is Confidence.CONFIRMED
+    assert_rust_agrees(audit, audit_config, folder)
 
 
 @asynccontextmanager
@@ -117,7 +120,7 @@ async def eventually(condition: Callable[[], Awaitable[bool]], attempts: int = 3
 
 
 @pytest.mark.anyio
-async def test_live_qdrant() -> None:
+async def test_live_qdrant(tmp_path: Path) -> None:
     target = live_target(
         "QDRANT", "qdrant", lambda env: {"type": "header", "header": "api-key", "token_env": env}
     )
@@ -131,11 +134,11 @@ async def test_live_qdrant() -> None:
             (await client.put(f"{base}/points?wait=true", json={"points": points})).raise_for_status()
 
         async with seeded(create, lambda: client.delete(f"{target.url}/collections/{collection}")):
-            await check_target(target, collection, "text")
+            await check_target(target, collection, "text", tmp_path)
 
 
 @pytest.mark.anyio
-async def test_live_chroma() -> None:
+async def test_live_chroma(tmp_path: Path) -> None:
     target = live_target("CHROMA", "chroma", lambda env: {"type": "bearer", "token_env": env})
     collection = f"mozard_live_{secrets.token_hex(4)}"
     base = f"{target.url}/api/v2/tenants/default_tenant/databases/default_database/collections"
@@ -153,11 +156,11 @@ async def test_live_chroma() -> None:
             (await client.post(f"{base}/{response.json()['id']}/add", json=record)).raise_for_status()
 
         async with seeded(create, lambda: client.delete(f"{base}/{collection}")):
-            await check_target(target, collection, "document")
+            await check_target(target, collection, "document", tmp_path)
 
 
 @pytest.mark.anyio
-async def test_live_weaviate() -> None:
+async def test_live_weaviate(tmp_path: Path) -> None:
     target = live_target("WEAVIATE", "weaviate", lambda env: {"type": "bearer", "token_env": env})
     collection = f"MozardLive{secrets.token_hex(4)}"
     async with seeding_client({"Authorization": f"Bearer {target.key}"} if target.key else {}) as client:
@@ -173,11 +176,11 @@ async def test_live_weaviate() -> None:
             (await client.post(f"{target.url}/v1/objects", json=record)).raise_for_status()
 
         async with seeded(create, lambda: client.delete(f"{target.url}/v1/schema/{collection}")):
-            await check_target(target, collection, "body")
+            await check_target(target, collection, "body", tmp_path)
 
 
 @pytest.mark.anyio
-async def test_live_milvus() -> None:
+async def test_live_milvus(tmp_path: Path) -> None:
     target = live_target("MILVUS", "milvus", lambda env: {"type": "bearer", "token_env": env})
     collection = f"mozard_live_{secrets.token_hex(4)}"
     async with seeding_client({"Authorization": f"Bearer {target.key}"} if target.key else {}) as client:
@@ -203,11 +206,11 @@ async def test_live_milvus() -> None:
             await eventually(loaded)
 
         async with seeded(create, lambda: call("/collections/drop", {"collectionName": collection})):
-            await check_target(target, collection, "text")
+            await check_target(target, collection, "text", tmp_path)
 
 
 @pytest.mark.anyio
-async def test_live_pinecone() -> None:
+async def test_live_pinecone(tmp_path: Path) -> None:
     target = live_target(
         "PINECONE", "pinecone", lambda env: {"type": "header", "header": "Api-Key", "token_env": env}
     )
@@ -232,4 +235,4 @@ async def test_live_pinecone() -> None:
             await eventually(listed)
 
         async with seeded(create, lambda: client.delete(f"{target.url}/indexes/{index}")):
-            await check_target(target, index, "text")
+            await check_target(target, index, "text", tmp_path)
