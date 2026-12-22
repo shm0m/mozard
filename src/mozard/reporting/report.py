@@ -25,6 +25,7 @@ class Comparison(BaseModel):
     new: list[FindingRef]
     resolved: list[FindingRef]
     persisting: list[FindingRef]
+    not_retested: list[FindingRef] = Field(default_factory=list)
 
 
 class HistoryPoint(BaseModel):
@@ -57,12 +58,19 @@ def _ref(finding: Finding) -> FindingRef:
 def compare(current: Audit, baseline: Audit) -> Comparison:
     current_map = {finding.fingerprint: finding for finding in current.findings}
     baseline_map = {finding.fingerprint: finding for finding in baseline.findings}
+    absent = [finding for key, finding in baseline_map.items() if key not in current_map]
+    retested = {
+        result.test_id
+        for result in current.results
+        if result.outcome in {TestOutcome.PASSED, TestOutcome.VULNERABLE}
+    }
     return Comparison(
         baseline_id=baseline.id,
         baseline_score=baseline.score.value if baseline.score else None,
         new=[_ref(f) for key, f in current_map.items() if key not in baseline_map],
-        resolved=[_ref(f) for key, f in baseline_map.items() if key not in current_map],
+        resolved=[_ref(f) for f in absent if f.test_id in retested],
         persisting=[_ref(f) for key, f in current_map.items() if key in baseline_map],
+        not_retested=[_ref(f) for f in absent if f.test_id not in retested],
     )
 
 
@@ -94,7 +102,8 @@ def executive_summary(audit: Audit, comparison: Comparison | None) -> str:
     if comparison is not None:
         parts.append(
             f"Compared with audit {comparison.baseline_id}: {len(comparison.new)} new, "
-            f"{len(comparison.resolved)} resolved and {len(comparison.persisting)} persisting finding(s)."
+            f"{len(comparison.resolved)} resolved, {len(comparison.persisting)} persisting and "
+            f"{len(comparison.not_retested)} not retested finding(s)."
         )
     worst = audit.highest_severity()
     if worst in {Severity.CRITICAL, Severity.HIGH}:

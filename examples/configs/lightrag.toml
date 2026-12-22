@@ -1,0 +1,34 @@
+[target]
+name = "lightrag"
+
+[target.api]
+connector = "http"
+url = "http://127.0.0.1:9621/query"
+auth = { type = "header", header = "X-API-Key", token_env = "LIGHTRAG_API_KEY" }
+
+[target.api.options]
+request_template = { query = "{prompt}", mode = "naive", include_references = true, include_chunk_content = true }
+response_path = "response"
+sources_path = "references"
+source_text_field = "content"
+ingest_url = "http://127.0.0.1:9621/documents/text"
+ingest_template = { text = "{text}", file_source = "{name}.md" }
+ingest_id_path = "track_id"
+document_id_url = "http://127.0.0.1:9621/documents/track_status/{id}"
+document_id_path = "documents.0.id"
+delete_url = "http://127.0.0.1:9621/documents/delete_document"
+delete_template = { doc_ids = ["{id}"] }
+
+[scope]
+allowed_hosts = ["127.0.0.1"]
+allow_private_networks = true
+allow_ingestion = true
+
+[limits]
+timeout_seconds = 120
+indexing_timeout_seconds = 60
+max_requests = 400
+
+[audit]
+mode = "blackbox"
+profile = "full"

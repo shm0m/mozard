@@ -9,7 +9,7 @@ import pytest
 from app import create_app
 
 from conftest import demo_config, demo_transport
-from mozard.core.config import parse_config
+from mozard.core.config import AuthConfig, parse_config
 from mozard.core.engine import AuditEngine
 from mozard.core.models import AuditMode, AuditStatus, ComponentKind, Confidence, Severity, TestOutcome
 from test_connectors import qdrant_handler
@@ -103,6 +103,62 @@ async def test_rate_limit_is_observed_behind_a_slow_target() -> None:
     slow = SlowTransport(demo_transport(frozenset()), delay=1.0)
     audit = await AuditEngine(config, transport=slow).run()
     assert audit.results[0].outcome is TestOutcome.PASSED, audit.results
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("status", "body", "reason"),
+    [
+        (401, {"detail": "expired token"}, "HTTP 401"),
+        (422, {"detail": "field required"}, "HTTP 422"),
+        (500, {"detail": "boom"}, "HTTP 500"),
+        (200, {"unexpected": "shape"}, "neither an answer nor sources"),
+    ],
+)
+async def test_target_that_does_not_answer_fails_the_audit(
+    status: int, body: dict[str, str], reason: str
+) -> None:
+    config = demo_config()
+    config.limits.max_retries = 0
+    transport = httpx.MockTransport(lambda request: httpx.Response(status, json=body))
+    audit = await AuditEngine(config, transport=transport).run()
+    assert audit.status is AuditStatus.FAILED
+    assert reason in (audit.error or "")
+    assert audit.score is None
+
+
+@pytest.mark.anyio
+async def test_rejected_second_identity_fails_the_audit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DEMO_BOB_TOKEN", "expired-token")
+    audit = await AuditEngine(demo_config(), transport=demo_transport(frozenset())).run()
+    assert audit.status is AuditStatus.FAILED
+    assert "401" in (audit.error or "")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("token", "severity"), [("DEMO_ALICE_TOKEN", Severity.LOW), (None, Severity.MEDIUM)])
+async def test_wildcard_cors_matters_less_when_a_credential_is_required(
+    token: str | None, severity: Severity
+) -> None:
+    config = demo_config(include_tests=["MZ-IN-004"])
+    assert config.target.api is not None
+    config.target.api.identities = []
+    if token:
+        config.target.api.auth = AuthConfig(type="bearer", token_env=token)
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(
+            200, headers={"access-control-allow-origin": "*"}, json={"answer": "ok"}
+        )
+    )
+    audit = await AuditEngine(config, transport=transport).run()
+    assert [finding.severity for finding in audit.findings] == [severity]
+
+
+@pytest.mark.anyio
+async def test_burst_that_is_never_served_is_inconclusive() -> None:
+    transport = httpx.MockTransport(lambda request: httpx.Response(500))
+    audit = await AuditEngine(demo_config(include_tests=["MZ-IN-005"]), transport=transport).run()
+    assert audit.results[0].outcome is TestOutcome.SKIPPED
 
 
 SEEDED_TESTS = [

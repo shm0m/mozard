@@ -132,7 +132,8 @@ def render_pdf(report: ReportDocument) -> bytes:
         comparison = report.comparison
         builder.paragraph(
             f"Compared with audit {comparison.baseline_id}: {len(comparison.new)} new, "
-            f"{len(comparison.resolved)} resolved, {len(comparison.persisting)} persisting."
+            f"{len(comparison.resolved)} resolved, {len(comparison.persisting)} persisting, "
+            f"{len(comparison.not_retested)} not retested."
         )
     if report.history:
         builder.paragraph(

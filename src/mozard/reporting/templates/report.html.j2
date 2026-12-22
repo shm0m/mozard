@@ -127,6 +127,7 @@ ol { margin:4px 0 4px 20px; padding:0; }
     <tr><td>New</td><td>{% for ref in report.comparison.new %}{{ ref.test_id }} {{ ref.title }}<br>{% else %}none{% endfor %}</td></tr>
     <tr><td>Resolved</td><td>{% for ref in report.comparison.resolved %}{{ ref.test_id }} {{ ref.title }}<br>{% else %}none{% endfor %}</td></tr>
     <tr><td>Persisting</td><td>{% for ref in report.comparison.persisting %}{{ ref.test_id }} {{ ref.title }}<br>{% else %}none{% endfor %}</td></tr>
+    <tr><td>Not retested</td><td>{% for ref in report.comparison.not_retested %}{{ ref.test_id }} {{ ref.title }}<br>{% else %}none{% endfor %}</td></tr>
   </table>
   {% endif %}
 </section>

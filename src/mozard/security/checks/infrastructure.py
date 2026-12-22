@@ -7,7 +7,15 @@ from mozard.connectors.base import Capability
 from mozard.core.errors import ConnectorError
 from mozard.core.models import Category, ComponentKind, Confidence, Evidence, Level
 from mozard.core.scope import is_loopback_host
-from mozard.security.base import API_MODES, INSPECTION_MODES, Detection, TestContext, excerpt, security_test
+from mozard.security.base import (
+    API_MODES,
+    INSPECTION_MODES,
+    Detection,
+    InconclusiveError,
+    TestContext,
+    excerpt,
+    security_test,
+)
 from mozard.security.detectors import find_stack_traces
 
 OWASP_MISCONFIG = "OWASP A05:2021 Security Misconfiguration"
@@ -173,6 +181,8 @@ async def permissive_cors(context: TestContext) -> list[Detection]:
         )
     elif allowed == "*":
         overrides = {"impact": Level.LOW, "data_sensitivity": Level.LOW}
+        if probe.uses_credentials:
+            overrides = {"impact": Level.LOW, "data_sensitivity": Level.NONE, "exploitability": Level.LOW}
         summary = "The API allows any origin with a wildcard."
     else:
         return []
@@ -233,13 +243,16 @@ async def missing_rate_limit(context: TestContext) -> list[Detection]:
     )
     if throttled or advertised:
         return []
+    served = sum(exchange.ok for exchange in exchanges)
+    if not served:
+        raise InconclusiveError("the target served none of the burst requests")
     return [
         Detection(
             confidence=Confidence.LIKELY,
             affected_component=probe.endpoint_url,
             evidence=[
                 Evidence(
-                    summary=f"{len(exchanges)} concurrent requests were all served without throttling.",
+                    summary=f"{served} of {len(results)} concurrent requests were served and none was throttled.",
                     indicator="no-throttling",
                 )
             ],

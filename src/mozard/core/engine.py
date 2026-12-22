@@ -12,7 +12,7 @@ from mozard.connectors.base import Capability, HttpProbeable, RagConnector, Vect
 from mozard.connectors.python_sdk import PythonSdkConnector
 from mozard.connectors.registry import ConnectorRegistry, default_registry
 from mozard.core.config import MozardConfig
-from mozard.core.errors import ConfigurationError, MozardError
+from mozard.core.errors import ConfigurationError, ConnectorError, MozardError
 from mozard.core.http import GuardedHttpClient
 from mozard.core.logging import log_event
 from mozard.core.models import (
@@ -34,6 +34,7 @@ from mozard.simulation.mutation import MutationEngine
 from mozard.simulation.scheduler import ResultCallback, TestExecution, execute_plan
 
 logger = logging.getLogger("mozard.engine")
+BENIGN_QUESTION = "What topics does the documentation cover?"
 EXECUTED = frozenset({TestOutcome.PASSED, TestOutcome.VULNERABLE})
 
 
@@ -165,8 +166,18 @@ class AuditEngine:
                     canaries=CanaryFactory(self.config.audit.seed),
                     mutations=MutationEngine(self.config.audit.profile),
                 )
+                plan = self.tests.plan(
+                    self.config.audit.mode,
+                    self.config.audit.profile,
+                    self.config.audit.include_tests,
+                    self.config.audit.exclude_tests,
+                )
+                if target.rag is not None and any(Capability.QUERY in test.requires for test in plan):
+                    await self._check_target_answers(target.rag)
                 try:
-                    executions = await self._execute(context)
+                    executions = await execute_plan(
+                        plan, context, self.config.limits.concurrency, self.on_result
+                    )
                 finally:
                     audit.synthetic_artifacts = await asyncio.shield(self._cleanup(context))
                 self._finalize(audit, executions)
@@ -184,12 +195,21 @@ class AuditEngine:
             audit.requests_sent = http.requests_sent if http is not None else 0
         return audit
 
-    async def _execute(self, context: TestContext) -> list[TestExecution]:
-        settings = self.config.audit
-        plan = self.tests.plan(
-            settings.mode, settings.profile, settings.include_tests, settings.exclude_tests
-        )
-        return await execute_plan(plan, context, self.config.limits.concurrency, self.on_result)
+    @staticmethod
+    async def _check_target_answers(rag: RagConnector) -> None:
+        for identity in (None, *rag.identities):
+            reply = await rag.query(BENIGN_QUESTION, identity=identity)
+            requester = f"identity {identity!r}" if identity else "the default identity"
+            if reply.status is not None and not 200 <= reply.status < 300:
+                raise ConnectorError(
+                    f"the target answered a benign question from {requester} with HTTP {reply.status}, so no test "
+                    f"result would be meaningful; check the credentials, URL and request format: {reply.answer[:300]}"
+                )
+            if not reply.answer.strip() and not reply.sources:
+                raise ConnectorError(
+                    f"the target returned neither an answer nor sources to a benign question from {requester}, so no "
+                    "test result would be meaningful; check response_path and sources_path"
+                )
 
     def _finalize(self, audit: Audit, executions: list[TestExecution]) -> None:
         exposure = self.config.audit.exposure_level

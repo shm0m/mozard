@@ -6,7 +6,7 @@ import pytest
 
 from conftest import demo_config, demo_transport
 from mozard.core.engine import AuditEngine
-from mozard.core.models import Audit
+from mozard.core.models import Audit, TestOutcome
 from mozard.reporting.renderers import ReportFormat, render
 from mozard.reporting.report import build_report, compare
 from mozard.security.registry import default_test_registry
@@ -74,6 +74,20 @@ async def test_comparison_and_summary(audits: tuple[Audit, Audit]) -> None:
     summary = build_report(vulnerable, secure).executive_summary
     assert "never replaces their individual review" in summary
     assert f"{len(vulnerable.findings)} new" in summary
+
+
+@pytest.mark.anyio
+async def test_finding_is_resolved_only_when_its_test_ran_again(audits: tuple[Audit, Audit]) -> None:
+    vulnerable, secure = audits
+    failed = Audit(target_name="x", mode="blackbox", profile="full", status="failed", error="HTTP 401")
+    comparison = compare(failed, vulnerable)
+    assert comparison.resolved == []
+    assert len(comparison.not_retested) == len(vulnerable.findings)
+    skipped_id = vulnerable.findings[0].test_id
+    next(r for r in secure.results if r.test_id == skipped_id).outcome = TestOutcome.SKIPPED
+    comparison = compare(secure, vulnerable)
+    assert {ref.test_id for ref in comparison.not_retested} == {skipped_id}
+    assert skipped_id not in {ref.test_id for ref in comparison.resolved}
 
 
 def test_failed_audit_report() -> None:

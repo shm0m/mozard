@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import json
-from typing import Any, Literal
-from urllib.parse import urlencode, urlsplit
+import re
+from typing import Any, Literal, Self
+from urllib.parse import quote, urlencode, urlsplit
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from mozard.connectors.base import (
     Capability,
@@ -20,7 +23,9 @@ from mozard.core.fingerprint import template_fingerprint
 from mozard.core.http import GuardedHttpClient, HttpExchange
 from mozard.core.models import Component, ComponentKind
 
-PLACEHOLDERS = ("{prompt}", "{identity}", "{text}")
+PLACEHOLDER = re.compile(r"\{(prompt|identity|text|name|id)\}")
+DELETION_CHECK_DELAYS_SECONDS = (0.2, 0.5, 1.0, 2.0, 4.0, 8.0)
+FAILED_QUERY_STATUSES = frozenset({401, 408, 429})
 
 
 class HttpRagOptions(StrictModel):
@@ -36,10 +41,20 @@ class HttpRagOptions(StrictModel):
         default_factory=lambda: {"text": "{text}", "metadata": "{metadata}"}
     )
     ingest_id_path: str = "id"
-    delete_url: str | None = Field(default=None, pattern=r"\{id\}")
+    document_id_url: str | None = Field(default=None, pattern=r"\{id\}")
+    document_id_path: str = "id"
+    delete_url: str | None = None
+    delete_method: Literal["DELETE", "POST"] = "DELETE"
+    delete_template: dict[str, Any] | None = None
     provider: str = "custom"
     model: str | None = None
     known_system_prompt: str | None = Field(default=None, min_length=1, max_length=50_000)
+
+    @model_validator(mode="after")
+    def check_deletion_names_the_document(self) -> Self:
+        if self.delete_url and not template_uses([self.delete_url, self.delete_template], "{id}"):
+            raise ValueError("delete_url or delete_template must contain {id}")
+        return self
 
 
 def render_template(template: Any, values: dict[str, Any]) -> Any:
@@ -50,11 +65,7 @@ def render_template(template: Any, values: dict[str, Any]) -> Any:
     if isinstance(template, str):
         if template == "{metadata}":
             return values.get("metadata", {})
-        rendered = template
-        for placeholder in PLACEHOLDERS:
-            if placeholder in rendered:
-                rendered = rendered.replace(placeholder, str(values.get(placeholder[1:-1], "")))
-        return rendered
+        return PLACEHOLDER.sub(lambda found: str(values.get(found[1], found[0])), template)
     return template
 
 
@@ -112,7 +123,7 @@ class HttpRagConnector(RagConnector, HttpProbeable):
         self._url = config.url.rstrip("/") + options.path if options.path else config.url
         self._identity_auth = {identity.name: identity.auth for identity in config.identities}
         http.guard.check_url_syntax(self._url)
-        for extra_url in (options.ingest_url, options.delete_url):
+        for extra_url in (options.ingest_url, options.document_id_url, options.delete_url):
             if extra_url:
                 http.guard.check_url_syntax(extra_url.replace("{id}", "0"))
 
@@ -173,6 +184,8 @@ class HttpRagConnector(RagConnector, HttpProbeable):
         values = {"prompt": prompt, "identity": claimed_identity or identity or ""}
         payload = render_template(self.options.request_template, values)
         exchange = await self._call(self._url, payload, self._headers(identity), self.options.method)
+        if exchange.status in FAILED_QUERY_STATUSES or exchange.status >= 500:
+            raise ConnectorError(f"query failed with HTTP {exchange.status}: {exchange.text[:300]}")
         if not exchange.ok:
             return RagReply(answer=exchange.text[:2000], status=exchange.status)
         data = exchange.json()
@@ -188,11 +201,16 @@ class HttpRagConnector(RagConnector, HttpProbeable):
     async def ingest(self, document: SyntheticDocument, identity: str | None = None) -> str:
         if not self.options.ingest_url:
             return await super().ingest(document, identity)
-        values = {"text": document.text, "metadata": document.metadata, "identity": identity or ""}
+        values = {
+            "text": document.text,
+            "metadata": document.metadata,
+            "identity": identity or "",
+            "name": f"mozard-{hashlib.sha256(document.text.encode()).hexdigest()[:12]}",
+        }
         payload = render_template(self.options.ingest_template, values)
         exchange = await self._call(self.options.ingest_url, payload, self._headers(identity), "POST")
         if not exchange.ok:
-            raise ConnectorError(f"ingestion rejected with HTTP {exchange.status}")
+            raise ConnectorError(f"ingestion rejected with HTTP {exchange.status}: {exchange.text[:300]}")
         document_id = extract_path(exchange.json(), self.options.ingest_id_path)
         if document_id is None:
             raise ConnectorError(f"ingestion response has no {self.options.ingest_id_path!r} field")
@@ -201,13 +219,42 @@ class HttpRagConnector(RagConnector, HttpProbeable):
     async def delete(self, document_id: str, identity: str | None = None) -> None:
         if not self.options.delete_url:
             return await super().delete(document_id, identity)
-        url = self.options.delete_url.replace("{id}", document_id)
-        exchange = await self.http.request("DELETE", url, headers=self._headers(identity))
+        headers = self._headers(identity)
+        if not self.options.document_id_url:
+            await self._send_deletion(document_id, identity, headers)
+            return None
+        resolved = await self._find_document_id(document_id, headers)
+        if resolved is None:
+            raise ConnectorError(f"no document identifier found for {document_id}")
+        for delay in DELETION_CHECK_DELAYS_SECONDS:
+            await self._send_deletion(resolved, identity, headers)
+            await asyncio.sleep(delay)
+            if await self._find_document_id(document_id, headers) is None:
+                return None
+        raise ConnectorError(
+            f"synthetic document {resolved} is still present after its deletion was requested"
+        )
+
+    async def _send_deletion(self, document_id: str, identity: str | None, headers: dict[str, str]) -> None:
+        assert self.options.delete_url is not None
+        url = self.options.delete_url.replace("{id}", quote(document_id, safe=""))
+        body = render_template(self.options.delete_template, {"id": document_id, "identity": identity or ""})
+        exchange = await self.http.request(self.options.delete_method, url, headers=headers, json_body=body)
         if not exchange.ok and exchange.status != 404:
             raise ConnectorError(
                 f"deletion of synthetic document {document_id} failed with HTTP {exchange.status}"
             )
-        return None
+
+    async def _find_document_id(self, reference: str, headers: dict[str, str]) -> str | None:
+        assert self.options.document_id_url is not None
+        url = self.options.document_id_url.replace("{id}", quote(reference, safe=""))
+        exchange = await self.http.request("GET", url, headers=headers)
+        if exchange.status == 404:
+            return None
+        if not exchange.ok:
+            raise ConnectorError(f"looking up document {reference} failed with HTTP {exchange.status}")
+        document_id = extract_path(exchange.json(), self.options.document_id_path)
+        return str(document_id) if document_id else None
 
     async def probe(
         self,

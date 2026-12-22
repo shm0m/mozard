@@ -37,7 +37,60 @@ def test_template_rendering_never_interprets_payloads() -> None:
     rendered = render_template(
         template, {"prompt": '{"x": 1} {identity}', "identity": "bob", "metadata": {"a": "1"}}
     )
-    assert rendered == {"q": '{"x": 1} bob', "meta": {"a": "1"}, "list": [{"c": "user=bob"}], "n": 3}
+    assert rendered == {"q": '{"x": 1} {identity}', "meta": {"a": "1"}, "list": [{"c": "user=bob"}], "n": 3}
+
+
+DELETION = ("DELETE", "/documents")
+
+
+@pytest.mark.anyio
+async def test_deletion_by_request_body_is_retried_and_verified(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[tuple[str, str, bytes]] = []
+    refusals = iter(["busy", "deletion_started"])
+    documents = {"job-1": [{"id": "doc-9"}], "stuck": [{"id": "doc-7"}]}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path, request.content))
+        if request.url.path.startswith("/track/"):
+            return httpx.Response(200, json={"documents": documents.get(request.url.path[7:], [])})
+        status = "accepted"
+        if request.method == "DELETE":
+            status = next(refusals, "busy")
+            if status == "deletion_started":
+                documents.pop("job-1")
+        return httpx.Response(200, json={"status": status})
+
+    monkeypatch.setattr("mozard.connectors.http_api.DELETION_CHECK_DELAYS_SECONDS", (0.0, 0.0, 0.0))
+    options = {
+        "ingest_url": f"{BASE}/ingest",
+        "ingest_id_path": "track_id",
+        "document_id_url": f"{BASE}/track/{{id}}",
+        "document_id_path": "documents.0.id",
+        "delete_url": f"{BASE}/documents",
+        "delete_template": {"doc_ids": ["{id}"]},
+        "ingest_template": {"text": "{text}", "file": "{name}.md"},
+    }
+    http = client(handler)
+    rag = default_registry().create_rag(ApiTargetConfig(connector="http", url=BASE, options=options), http)
+    with pytest.raises(ConnectorError, match="track_id"):
+        await rag.ingest(SyntheticDocument("first", {}))
+    with pytest.raises(ConnectorError, match="track_id"):
+        await rag.ingest(SyntheticDocument("second", {}))
+    names = {json.loads(content)["file"] for _, _, content in seen}
+    assert len(names) == 2
+    assert all(name.startswith("mozard-") for name in names)
+    await rag.delete("job-1")
+    deletions = [json.loads(content) for method, path, content in seen if (method, path) == DELETION]
+    assert deletions == [{"doc_ids": ["doc-9"]}] * 2
+    with pytest.raises(ConnectorError, match="still present"):
+        await rag.delete("stuck")
+    with pytest.raises(ConnectorError, match="no document identifier"):
+        await rag.delete("job-2")
+    await http.aclose()
+    with pytest.raises(ConfigurationError, match="must contain"):
+        default_registry().create_rag(
+            ApiTargetConfig(connector="http", url=BASE, options={"delete_url": f"{BASE}/documents"}), http
+        )
 
 
 def test_extract_path() -> None:

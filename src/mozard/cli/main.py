@@ -336,7 +336,8 @@ def print_summary(audit: Audit, report: ReportDocument, written: list[Path]) -> 
         comparison = report.comparison
         typer.echo(
             f"Compared with {comparison.baseline_id}: {len(comparison.new)} new, "
-            f"{len(comparison.resolved)} resolved, {len(comparison.persisting)} persisting"
+            f"{len(comparison.resolved)} resolved, {len(comparison.persisting)} persisting, "
+            f"{len(comparison.not_retested)} not retested"
         )
     for artifact in audit.synthetic_artifacts:
         typer.secho(f"  manual cleanup required: {artifact}", fg=typer.colors.YELLOW)
