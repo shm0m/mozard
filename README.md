@@ -26,7 +26,40 @@ MOZARD is framework, provider and vector database agnostic. It talks to a RAG th
 
 ## Installation
 
-MOZARD requires Python 3.12 or later.
+MOZARD exists in two editions with the same commands. The Python edition covers everything; the native executable needs no Python but cannot inspect a Python pipeline in process or load Python plugins (see [Rust edition](#rust-edition)).
+
+### Native executable
+
+The [latest release](https://github.com/shm0m/mozard/releases/latest) provides one archive per platform:
+
+| Platform | Archive |
+| --- | --- |
+| Linux x86-64 (glibc 2.34 or later) | `mozard-linux-x86_64.tar.gz` |
+| Linux ARM64 (glibc 2.34 or later) | `mozard-linux-aarch64.tar.gz` |
+| macOS, Apple silicon | `mozard-macos-aarch64.tar.gz` |
+| Windows x86-64 | `mozard-windows-x86_64.tar.gz` |
+
+On Linux x86-64, download the archive and its checksum, verify it, then install it:
+
+```bash
+curl -fLO https://github.com/shm0m/mozard/releases/latest/download/mozard-linux-x86_64.tar.gz -fLO https://github.com/shm0m/mozard/releases/latest/download/SHA256SUMS
+```
+
+```bash
+sha256sum --check --ignore-missing SHA256SUMS && tar -xzf mozard-linux-x86_64.tar.gz
+```
+
+```bash
+sudo install mozard-linux-x86_64/mozard /usr/local/bin/mozard && mozard version
+```
+
+On macOS, replace the archive name and verify it with `shasum -a 256 --check --ignore-missing SHA256SUMS`. On Windows, compare the output of `Get-FileHash mozard-windows-x86_64.tar.gz` with `SHA256SUMS`, then extract the archive with `tar -xzf`.
+
+The executables are not signed, so macOS and Windows may refuse to open one downloaded with a browser. Once the checksum is verified, `xattr -d com.apple.quarantine mozard` lifts the block on macOS, and "More info" then "Run anyway" does so in Windows SmartScreen.
+
+### Python package
+
+The Python edition requires Python 3.12 or later.
 
 ```bash
 pip install "mozard @ git+https://github.com/shm0m/mozard@main"
@@ -37,6 +70,8 @@ PostgreSQL support for a centralized history is an optional extra:
 ```bash
 pip install "mozard[postgres] @ git+https://github.com/shm0m/mozard@main"
 ```
+
+### Container
 
 A container image is described by the `Dockerfile`; `docker-compose.yml` starts the API with PostgreSQL and the synthetic vulnerable RAG used for demonstrations.
 
@@ -406,7 +441,7 @@ async def code_names(context: TestContext) -> list[Detection]:
 
 ## Rust edition
 
-The `rust` directory holds a second implementation of MOZARD as a single native executable, for CI runners and servers where installing Python is not wanted. It needs Rust 1.97 or later and a C compiler to build:
+The `rust` directory holds a second implementation of MOZARD as a single native executable, for CI runners and servers where installing Python is not wanted. Ready-made executables are described under [Installation](#native-executable). Building it yourself needs Rust 1.97 or later and a C compiler:
 
 ```bash
 cargo install --locked --git https://github.com/shm0m/mozard --branch main mozard
